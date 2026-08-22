@@ -4,6 +4,8 @@ import importlib.util
 import io
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "Untitled-1.py"
@@ -87,6 +89,53 @@ class HeaderValidationTests(unittest.TestCase):
         self.assertEqual("FAIL", hsts["status"])
         self.assertEqual("HIGH", hsts["severity"])
 
+    def test_hsts_delivered_over_http_fails_the_scan(self):
+        result = {
+            "scheme": "HTTP",
+            "response_headers": {
+                **VALID_SECURITY_HEADERS,
+                "Cache-Control": "no-store",
+            },
+        }
+        findings = checker.analyze_headers(result)
+        hsts = next(
+            finding for finding in findings
+            if finding["header"] == "Strict-Transport-Security"
+        )
+
+        self.assertEqual("FAIL", hsts["status"])
+        self.assertEqual("HIGH", hsts["severity"])
+        self.assertIn("insecure HTTP", hsts["message"])
+        self.assertEqual(1, checker.exit_code_for({"error": None}, findings))
+
+    def test_cache_control_requires_an_exact_unqualified_directive(self):
+        invalid_values = (
+            "public, x-no-store=1",
+            "public, no-cacheable",
+            "no-store=1",
+            'no-cache="Set-Cookie"',
+        )
+        for value in invalid_values:
+            with self.subTest(value=value):
+                findings = checker.analyze_headers({
+                    "response_headers": {"Cache-Control": value},
+                })
+                cache_control = next(
+                    finding for finding in findings
+                    if finding["header"] == "Cache-Control"
+                )
+                self.assertEqual("WARN", cache_control["status"])
+
+    def test_cache_control_directives_are_case_insensitive(self):
+        findings = checker.analyze_headers({
+            "response_headers": {"Cache-Control": "public, NO-STORE"},
+        })
+        cache_control = next(
+            finding for finding in findings
+            if finding["header"] == "Cache-Control"
+        )
+        self.assertEqual("PASS", cache_control["status"])
+
     def test_permissions_policy_rejects_bare_wildcard(self):
         status, message = checker._validate_permissions_policy(
             "camera=*, microphone=(), geolocation=()"
@@ -155,6 +204,50 @@ class InputAndErrorHandlingTests(unittest.TestCase):
             verify_ssl=True,
         )
         self.assertEqual("Timeout must be greater than zero", result["error"])
+
+    def test_fetch_uses_final_scheme_after_redirect(self):
+        certificate = {
+            "subject": ((('commonName', 'example.com'),),),
+            "issuer": ((('commonName', 'Example CA'),),),
+        }
+
+        class FakeSocket:
+            def getpeercert(self):
+                return certificate
+
+        response = SimpleNamespace(
+            status_code=200,
+            headers={
+                "Strict-Transport-Security": (
+                    "max-age=31536000; includeSubDomains; preload"
+                ),
+            },
+            url="https://example.com/",
+            history=[SimpleNamespace(url="http://example.com/", status_code=301)],
+            raw=SimpleNamespace(
+                connection=SimpleNamespace(sock=FakeSocket()),
+            ),
+            close=lambda: None,
+        )
+
+        with patch.object(checker.requests, "request", return_value=response):
+            result = checker.fetch_headers(
+                "http://example.com/",
+                timeout=5,
+                follow_redirects=True,
+                user_agent="test",
+                method="HEAD",
+                verify_ssl=True,
+            )
+
+        self.assertEqual("HTTP", result["original_scheme"])
+        self.assertEqual("HTTPS", result["scheme"])
+        self.assertEqual("example.com", result["ssl_info"]["subject_cn"])
+        hsts = next(
+            finding for finding in checker.analyze_headers(result)
+            if finding["header"] == "Strict-Transport-Security"
+        )
+        self.assertEqual("PASS", hsts["status"])
 
     def test_validation_error_produces_failure_exit_code(self):
         self.assertEqual(

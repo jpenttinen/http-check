@@ -421,9 +421,11 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
                   user_agent: str, method: str, verify_ssl: bool) -> Dict:
     """Fetch HTTP headers from a URL and return structured result."""
     headers = {"User-Agent": user_agent}
+    original_scheme = urllib.parse.urlparse(url).scheme.upper()
     result = {
         "url": url,
-        "scheme": urllib.parse.urlparse(url).scheme.upper(),
+        "original_scheme": original_scheme,
+        "scheme": original_scheme,
         "status_code": None,
         "response_headers": {},
         "final_url": None,
@@ -454,6 +456,7 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
         result["status_code"] = response.status_code
         result["response_headers"] = dict(response.headers)
         result["final_url"] = response.url
+        result["scheme"] = urllib.parse.urlparse(response.url).scheme.upper()
         result["response_time_ms"] = round(elapsed_ms, 1)
 
         if follow_redirects and response.history:
@@ -462,7 +465,7 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
             ]
 
         # Extract SSL certificate info
-        if verify_ssl and urllib.parse.urlparse(url).scheme == "https":
+        if verify_ssl and result["scheme"] == "HTTPS":
             try:
                 raw_sock = response.raw.connection.sock
                 if raw_sock and hasattr(raw_sock, "getpeercert"):
@@ -519,7 +522,17 @@ def analyze_headers(result: Dict) -> List[Dict]:
         if value is not None:
             finding["value"] = value
             try:
-                validation_status, msg = info["validate"](value)
+                if (
+                    header_name == "Strict-Transport-Security"
+                    and result.get("scheme", "").upper() == "HTTP"
+                ):
+                    validation_status = "FAIL"
+                    msg = (
+                        "Ignored by browsers because it was delivered over "
+                        "insecure HTTP"
+                    )
+                else:
+                    validation_status, msg = info["validate"](value)
                 if validation_status not in ("PASS", "WARN", "FAIL"):
                     raise ValueError(f"Unknown validation status: {validation_status}")
                 finding["status"] = validation_status
@@ -573,8 +586,16 @@ def analyze_headers(result: Dict) -> List[Dict]:
             "recommendation": "Set 'Cache-Control: no-store, no-cache, must-revalidate' for dynamic/sensitive content",
         })
     else:
-        cc_lower = cc.lower()
-        if "no-store" in cc_lower or "no-cache" in cc_lower:
+        cache_directives = {
+            name.lower(): argument
+            for name, argument in requests.utils.parse_dict_header(cc).items()
+        }
+        caching_restricted = any(
+            directive in cache_directives
+            and cache_directives[directive] is None
+            for directive in ("no-store", "no-cache")
+        )
+        if caching_restricted:
             findings.append({
                 "header": "Cache-Control",
                 "status": "PASS",
@@ -758,10 +779,13 @@ def print_report(result: Dict, findings: List[Dict], verbose: bool):
     print()
 
     # ── HTTP Warning ──
-    if result["scheme"] == "HTTP":
-        print(f"  {c.RED}{c.BOLD}⚠  WARNING: Target uses HTTP (not HTTPS){c.RESET}")
-        print(f"  {c.RED}   HSTS and many security features require HTTPS.{c.RESET}")
-        print(f"  {c.RED}   All HTTP traffic should be redirected to HTTPS.{c.RESET}")
+    if result.get("original_scheme", result["scheme"]) == "HTTP":
+        print(f"  {c.RED}{c.BOLD}⚠  WARNING: Target URL starts with HTTP{c.RESET}")
+        if result["scheme"] == "HTTPS":
+            print(f"  {c.RED}   The initial request is insecure before the HTTPS redirect.{c.RESET}")
+        else:
+            print(f"  {c.RED}   HSTS and many security features require HTTPS.{c.RESET}")
+            print(f"  {c.RED}   All HTTP traffic should be redirected to HTTPS.{c.RESET}")
         print()
 
 
