@@ -10,7 +10,9 @@ import requests
 import sys
 import urllib.parse
 from datetime import datetime
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
+
+ValidationResult = Tuple[str, str]
 
 # ──────────────────────────── Terminal Colors ────────────────────────────
 
@@ -74,7 +76,7 @@ SECURITY_HEADERS: Dict[str, dict] = {
         "description": "Prevents MIME-type sniffing by forcing declared content types",
         "owasp_ref": "https://owasp.org/www-project-secure-headers/#x-content-type-options",
         "severity_if_missing": "MEDIUM",
-        "validate": lambda v: v.lower().strip() == "nosniff",
+        "validate": lambda v: _validate_x_content_type_options(v),
         "recommendation": "Set: X-Content-Type-Options: nosniff",
     },
     "X-Frame-Options": {
@@ -115,27 +117,21 @@ SECURITY_HEADERS: Dict[str, dict] = {
         "description": "Isolates the browsing context to prevent cross-origin attacks",
         "owasp_ref": "https://owasp.org/www-project-secure-headers/#cross-origin-opener-policy",
         "severity_if_missing": "MEDIUM",
-        "validate": lambda v: v.lower().strip() in (
-            "same-origin", "same-origin-allow-popups",
-        ),
+        "validate": lambda v: _validate_coop(v),
         "recommendation": "Set: Cross-Origin-Opener-Policy: same-origin",
     },
     "Cross-Origin-Resource-Policy": {
         "description": "Controls whether cross-origin requests can read the response",
         "owasp_ref": "https://owasp.org/www-project-secure-headers/#cross-origin-resource-policy",
         "severity_if_missing": "MEDIUM",
-        "validate": lambda v: v.lower().strip() in (
-            "same-origin", "same-site", "cross-origin",
-        ),
+        "validate": lambda v: _validate_corp(v),
         "recommendation": "Set: Cross-Origin-Resource-Policy: same-origin",
     },
     "Cross-Origin-Embedder-Policy": {
         "description": "Controls which resources can be embedded cross-origin (required for COEP/COOP isolation)",
         "owasp_ref": "https://owasp.org/www-project-secure-headers/#cross-origin-embedder-policy",
         "severity_if_missing": "LOW",
-        "validate": lambda v: v.lower().strip() in (
-            "require-corp", "credentialless",
-        ),
+        "validate": lambda v: _validate_coep(v),
         "recommendation": "Set: Cross-Origin-Embedder-Policy: require-corp",
     },
 }
@@ -144,10 +140,13 @@ DEPRECATED_HEADERS: Dict[str, dict] = {
     "X-XSS-Protection": {
         "description": (
             "Deprecated — modern browsers (Chrome 78+, Edge 79+, Firefox 53+) have removed "
-            "XSS Auditor. Misconfiguration (e.g., '0') can actually introduce vulnerabilities. "
-            "In some cases it was used to bypass CSP via XSS Auditor trickery."
+            "XSS Auditor. Enabling the legacy filter can introduce vulnerabilities and was used "
+            "in some cases to bypass CSP via XSS Auditor trickery."
         ),
-        "recommendation": "Remove this header entirely. Rely on Content-Security-Policy for XSS protection.",
+        "recommendation": (
+            "Remove this header or explicitly disable the legacy filter with "
+            "'X-XSS-Protection: 0'. Rely on Content-Security-Policy for XSS protection."
+        ),
     },
     "X-Powered-By": {
         "description": "Discloses backend technology (e.g., Express, PHP, ASP.NET) to potential attackers.",
@@ -162,7 +161,7 @@ DEPRECATED_HEADERS: Dict[str, dict] = {
 
 # ──────────────────────── Validation Functions ───────────────────────────
 
-def _validate_hsts(value: str) -> Tuple[bool, str]:
+def _validate_hsts(value: str) -> ValidationResult:
     """Validate Strict-Transport-Security header value."""
     val = value.lower().strip()
     directives = [d.strip() for d in val.split(";")]
@@ -176,14 +175,14 @@ def _validate_hsts(value: str) -> Tuple[bool, str]:
             try:
                 max_age = int(directive.split("=", 1)[1].strip())
             except ValueError:
-                return False, f"Invalid max-age value: '{directive}'"
+                return "FAIL", f"Invalid max-age value: '{directive}'"
         elif directive == "includesubdomains":
             include_subdomains = True
         elif directive == "preload":
             preload = True
 
     if max_age is None:
-        return False, "Missing required 'max-age' directive"
+        return "FAIL", "Missing required 'max-age' directive"
 
     issues = []
     if max_age < 31536000:
@@ -198,20 +197,36 @@ def _validate_hsts(value: str) -> Tuple[bool, str]:
         notes.append("consider adding 'preload'")
 
     if issues:
-        return False, "; ".join(issues)
+        return "FAIL", "; ".join(issues)
 
     msg = f"Valid (max-age={max_age}s)"
     if notes:
         msg += " — " + ", ".join(notes)
-    return True, msg
+        return "WARN", msg
+    return "PASS", msg
 
 
-def _validate_csp(value: str) -> Tuple[bool, str]:
+def _validate_csp(value: str) -> ValidationResult:
     """Validate Content-Security-Policy header value."""
     val = value.lower().strip()
     directives = [d.strip() for d in val.split(";") if d.strip()]
 
     directive_names = [d.split()[0] for d in directives if d.split()]
+
+    enforcing_directives = {
+        "default-src", "script-src", "script-src-elem", "script-src-attr",
+        "style-src", "style-src-elem", "style-src-attr", "img-src",
+        "connect-src", "font-src", "object-src", "media-src", "frame-src",
+        "child-src", "worker-src", "manifest-src", "frame-ancestors",
+        "base-uri", "form-action", "sandbox", "upgrade-insecure-requests",
+        "block-all-mixed-content", "navigate-to", "trusted-types",
+        "require-trusted-types-for",
+    }
+
+    if not directives:
+        return "FAIL", "Empty policy does not enforce any restrictions"
+    if not enforcing_directives.intersection(directive_names):
+        return "FAIL", "Policy contains no recognized enforcing directives"
 
     errors = []
     warnings = []
@@ -260,30 +275,38 @@ def _validate_csp(value: str) -> Tuple[bool, str]:
         warnings.append("Missing 'form-action' — no restriction on where forms can submit")
 
     if errors:
-        return False, "; ".join(errors)
+        return "FAIL", "; ".join(errors)
 
     msg = "Valid policy present"
     if warnings:
         msg += " — " + "; ".join(warnings)
-    return True, msg
+        return "WARN", msg
+    return "PASS", msg
 
 
-def _validate_xfo(value: str) -> Tuple[bool, str]:
+def _validate_x_content_type_options(value: str) -> ValidationResult:
+    """Validate X-Content-Type-Options header value."""
+    if value.lower().strip() == "nosniff":
+        return "PASS", "MIME sniffing disabled"
+    return "FAIL", f"Invalid value: '{value}'. Must be nosniff"
+
+
+def _validate_xfo(value: str) -> ValidationResult:
     """Validate X-Frame-Options header value."""
     val = value.lower().strip()
     if val == "deny":
-        return True, "Strongest setting — prevents all framing"
+        return "PASS", "Strongest setting — prevents all framing"
     if val == "sameorigin":
-        return True, "Allows framing from same origin only (sufficient for most sites)"
-    if val == "allow-from":
-        return False, (
+        return "PASS", "Allows framing from same origin only (sufficient for most sites)"
+    if val.startswith("allow-from"):
+        return "FAIL", (
             "'ALLOW-FROM' is obsolete and not supported by modern browsers. "
             "Use CSP 'frame-ancestors' instead."
         )
-    return False, f"Invalid value: '{value}'. Must be DENY or SAMEORIGIN"
+    return "FAIL", f"Invalid value: '{value}'. Must be DENY or SAMEORIGIN"
 
 
-def _validate_referrer_policy(value: str) -> Tuple[bool, str]:
+def _validate_referrer_policy(value: str) -> ValidationResult:
     """Validate Referrer-Policy header value."""
     val = value.lower().strip()
     valid_values = {
@@ -300,31 +323,71 @@ def _validate_referrer_policy(value: str) -> Tuple[bool, str]:
     if val in valid_values:
         msg = valid_values[val]
         if val == "unsafe-url":
-            return False, f"Weak policy: {msg}"
-        return True, msg
-    return False, f"Invalid value: '{value}'"
+            return "FAIL", f"Weak policy: {msg}"
+        return "PASS", msg
+    return "FAIL", f"Invalid value: '{value}'"
 
 
-def _validate_permissions_policy(value: str) -> Tuple[bool, str]:
+def _validate_permissions_policy(value: str) -> ValidationResult:
     """Validate Permissions-Policy header value."""
     val = value.strip()
     if not val:
-        return False, "Empty value"
+        return "FAIL", "Empty value"
 
     directives = [d.strip() for d in val.split(",") if d.strip()]
     count = len(directives)
 
     # Check for overly permissive wildcard
     for d in directives:
-        parts = d.split("=")
-        if len(parts) == 2 and parts[1].strip() == "*":
-            return False, f"'{parts[0].strip()}' allows all origins (*)"
+        parts = d.split("=", 1)
+        if len(parts) != 2:
+            return "FAIL", f"Invalid directive syntax: '{d}'"
+        allowlist = parts[1].strip()
+        inner_values = (
+            allowlist[1:-1].split()
+            if allowlist.startswith("(") and allowlist.endswith(")")
+            else []
+        )
+        if allowlist == "*" or "*" in inner_values:
+            return "FAIL", f"'{parts[0].strip()}' allows all origins (*)"
 
     if count == 0:
-        return False, "No directives found"
+        return "FAIL", "No directives found"
     if count < 3:
-        return True, f"Policy present with {count} directive(s) — consider covering more features"
-    return True, f"Policy present with {count} directives"
+        return "WARN", f"Policy present with {count} directive(s) — consider covering more features"
+    return "PASS", f"Policy present with {count} directives"
+
+
+def _validate_coop(value: str) -> ValidationResult:
+    """Validate Cross-Origin-Opener-Policy header value."""
+    val = value.lower().strip()
+    if val == "same-origin":
+        return "PASS", "Browsing context isolated to the same origin"
+    if val == "same-origin-allow-popups":
+        return "WARN", "Allows same-origin popups to retain their opener relationship"
+    return "FAIL", f"Invalid value: '{value}'"
+
+
+def _validate_corp(value: str) -> ValidationResult:
+    """Validate Cross-Origin-Resource-Policy header value."""
+    val = value.lower().strip()
+    if val == "same-origin":
+        return "PASS", "Resource access restricted to the same origin"
+    if val == "same-site":
+        return "WARN", "Resource access allowed to the same site"
+    if val == "cross-origin":
+        return "WARN", "Resource access allowed cross-origin"
+    return "FAIL", f"Invalid value: '{value}'"
+
+
+def _validate_coep(value: str) -> ValidationResult:
+    """Validate Cross-Origin-Embedder-Policy header value."""
+    val = value.lower().strip()
+    if val == "require-corp":
+        return "PASS", "Embedded resources must explicitly permit cross-origin use"
+    if val == "credentialless":
+        return "PASS", "Cross-origin no-CORS requests omit credentials"
+    return "FAIL", f"Invalid value: '{value}'"
 
 
 # ──────────────────────── Core Functions ─────────────────────────────────
@@ -332,9 +395,26 @@ def _validate_permissions_policy(value: str) -> Tuple[bool, str]:
 def normalize_url(url: str) -> str:
     """Normalize URL, defaulting to https if no scheme is provided."""
     url = url.strip()
-    if not url.startswith(("http://", "https://")):
+    if not url.lower().startswith(("http://", "https://")):
         url = "https://" + url
     return url
+
+
+def _positive_int(value: str) -> int:
+    """Return a positive integer for argparse options."""
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def _certificate_common_name(cert: Dict, field: str) -> Optional[str]:
+    """Extract a common name from a certificate's nested RDN sequence."""
+    for relative_distinguished_name in cert.get(field, ()):
+        for attribute_type, attribute_value in relative_distinguished_name:
+            if attribute_type == "commonName":
+                return attribute_value
+    return None
 
 
 def fetch_headers(url: str, timeout: int, follow_redirects: bool,
@@ -353,6 +433,10 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
         "response_time_ms": None,
     }
 
+    if timeout <= 0:
+        result["error"] = "Timeout must be greater than zero"
+        return result
+
     try:
         import time
         start = time.monotonic()
@@ -363,6 +447,7 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
             timeout=timeout,
             allow_redirects=follow_redirects,
             verify=verify_ssl,
+            stream=True,
         )
         elapsed_ms = (time.monotonic() - start) * 1000
 
@@ -383,14 +468,8 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
                 if raw_sock and hasattr(raw_sock, "getpeercert"):
                     cert = raw_sock.getpeercert()
                     if cert:
-                        subject_cn = next(
-                            (val for typ, val in cert.get("subject", ())
-                             if typ == "commonName"), None
-                        )
-                        issuer_cn = next(
-                            (val for typ, val in cert.get("issuer", ())
-                             if typ == "commonName"), None
-                        )
+                        subject_cn = _certificate_common_name(cert, "subject")
+                        issuer_cn = _certificate_common_name(cert, "issuer")
                         alt_names = cert.get("subjectAltName", [])
                         result["ssl_info"] = {
                             "subject_cn": subject_cn,
@@ -401,6 +480,8 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
                         }
             except Exception:
                 pass
+
+        response.close()
 
     except requests.exceptions.SSLError as e:
         result["error"] = f"SSL Error: {e.__class__.__name__}: {e}"
@@ -438,20 +519,17 @@ def analyze_headers(result: Dict) -> List[Dict]:
         if value is not None:
             finding["value"] = value
             try:
-                is_valid, msg = info["validate"](value)
-                if is_valid:
-                    finding["status"] = "PASS"
-                    finding["message"] = msg
+                validation_status, msg = info["validate"](value)
+                if validation_status not in ("PASS", "WARN", "FAIL"):
+                    raise ValueError(f"Unknown validation status: {validation_status}")
+                finding["status"] = validation_status
+                finding["message"] = msg
+                if validation_status == "PASS":
                     finding["severity"] = "NONE"
+                elif validation_status == "WARN":
+                    finding["severity"] = "LOW"
                 else:
-                    # Distinguish warnings from failures
-                    if any(kw in msg for kw in ("consider", "directive", "present with")):
-                        finding["status"] = "WARN"
-                        finding["severity"] = "LOW"
-                    else:
-                        finding["status"] = "FAIL"
-                        finding["severity"] = info["severity_if_missing"]
-                    finding["message"] = msg
+                    finding["severity"] = info["severity_if_missing"]
             except Exception as e:
                 finding["status"] = "ERROR"
                 finding["message"] = f"Validation error: {e}"
@@ -463,6 +541,16 @@ def analyze_headers(result: Dict) -> List[Dict]:
     for header_name, info in DEPRECATED_HEADERS.items():
         value = resp.get(header_name.lower())
         if value is not None:
+            if header_name == "X-XSS-Protection" and value.strip() == "0":
+                findings.append({
+                    "header": header_name,
+                    "status": "INFO",
+                    "value": value,
+                    "message": "Legacy browser XSS filter explicitly disabled",
+                    "severity": "NONE",
+                    "recommendation": info["recommendation"],
+                })
+                continue
             findings.append({
                 "header": header_name,
                 "status": "DEPRECATED",
@@ -516,6 +604,17 @@ def analyze_headers(result: Dict) -> List[Dict]:
         })
 
     return findings
+
+
+def exit_code_for(result: Dict, findings: List[Dict]) -> int:
+    """Return the CLI exit code for a completed scan."""
+    if result["error"]:
+        return 2
+    has_failures = any(
+        finding["status"] in ("FAIL", "MISSING", "ERROR")
+        for finding in findings
+    )
+    return 1 if has_failures else 0
 
 
 # ──────────────────────── Report Printer ─────────────────────────────────
@@ -581,7 +680,8 @@ def print_report(result: Dict, findings: List[Dict], verbose: bool):
     failed  = sum(1 for f in findings if f["status"] in ("FAIL", "MISSING"))
     warned  = sum(1 for f in findings if f["status"] in ("WARN", "DEPRECATED"))
     errored = sum(1 for f in findings if f["status"] == "ERROR")
-    total   = len(findings)
+    scoreable = [f for f in findings if f["status"] != "INFO"]
+    total   = len(scoreable)
 
     score = int((passed / total) * 100) if total > 0 else 0
     if failed == 0 and warned == 0:
@@ -691,7 +791,7 @@ Examples:
     )
     parser.add_argument(
         "-t", "--timeout",
-        type=int, default=10,
+        type=_positive_int, default=10,
         help="Request timeout in seconds (default: 10)",
     )
     parser.add_argument(
@@ -752,10 +852,7 @@ Examples:
     print_report(result, findings, verbose=args.verbose)
 
     # Exit code
-    if result["error"]:
-        sys.exit(2)
-    has_failures = any(f["status"] in ("FAIL", "MISSING") for f in findings)
-    sys.exit(1 if has_failures else 0)
+    sys.exit(exit_code_for(result, findings))
 
 
 if __name__ == "__main__":
