@@ -1,1 +1,3 @@
-/http-headers
+/go/http-headers
+__pycache__/
+*.py[cod]

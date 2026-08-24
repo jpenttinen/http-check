@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"http_headers/internal/tlsenum"
 )
 
 type validator func(string) validationResult
@@ -81,8 +84,18 @@ type fetchOptions struct {
 }
 
 type cliOptions struct {
-	Fetch   fetchOptions
-	Verbose bool
+	Fetch              fetchOptions
+	Verbose            bool
+	TLSEnumerate       bool
+	TLSLocal           bool
+	TLSJSON            bool
+	TLSVersions        string
+	TLSTimeout         time.Duration
+	TLSServerName      string
+	TLSVerifyCert      bool
+	TLSIncludeInsecure bool
+	TLSProbeCiphers    bool
+	TLSProbeGroups     bool
 }
 
 var securityHeaders = []headerDefinition{
@@ -492,13 +505,20 @@ func exitCodeFor(result fetchResult, findings []finding) int {
 }
 
 func parseCLI(args []string) (cliOptions, bool, error) {
-	options := cliOptions{Fetch: fetchOptions{
-		Timeout:         10 * time.Second,
-		FollowRedirects: true,
-		UserAgent:       "OWASP-Security-Header-Checker/1.0",
-		Method:          http.MethodHead,
-		VerifyTLS:       true,
-	}}
+	options := cliOptions{
+		Fetch: fetchOptions{
+			Timeout:         10 * time.Second,
+			FollowRedirects: true,
+			UserAgent:       "OWASP-Security-Header-Checker/1.0",
+			Method:          http.MethodHead,
+			VerifyTLS:       true,
+		},
+		TLSVersions:        "all",
+		TLSTimeout:         tlsenum.DefaultTimeout,
+		TLSIncludeInsecure: true,
+		TLSProbeCiphers:    true,
+		TLSProbeGroups:     true,
+	}
 	target := ""
 
 	for index := 0; index < len(args); index++ {
@@ -520,6 +540,20 @@ func parseCLI(args []string) (cliOptions, bool, error) {
 			options.Fetch.FollowRedirects = false
 		case argument == "--no-verify-ssl":
 			options.Fetch.VerifyTLS = false
+		case argument == "--tls-enum":
+			options.TLSEnumerate = true
+		case argument == "--tls-local":
+			options.TLSLocal = true
+		case argument == "--tls-json":
+			options.TLSJSON = true
+		case argument == "--tls-verify-cert":
+			options.TLSVerifyCert = true
+		case argument == "--tls-no-insecure":
+			options.TLSIncludeInsecure = false
+		case argument == "--no-tls13-ciphers":
+			options.TLSProbeCiphers = false
+		case argument == "--no-tls-groups":
+			options.TLSProbeGroups = false
 		case argument == "-t" || argument == "--timeout":
 			value, err := nextValue(argument)
 			if err != nil {
@@ -536,6 +570,38 @@ func parseCLI(args []string) (cliOptions, bool, error) {
 				return options, false, fmt.Errorf("argument timeout: %w", err)
 			}
 			options.Fetch.Timeout = time.Duration(seconds) * time.Second
+		case argument == "--tls-timeout":
+			value, err := nextValue(argument)
+			if err != nil {
+				return options, false, err
+			}
+			seconds, err := parsePositiveInt(value)
+			if err != nil {
+				return options, false, fmt.Errorf("argument %s: %w", argument, err)
+			}
+			options.TLSTimeout = time.Duration(seconds) * time.Second
+		case strings.HasPrefix(argument, "--tls-timeout="):
+			seconds, err := parsePositiveInt(strings.SplitN(argument, "=", 2)[1])
+			if err != nil {
+				return options, false, fmt.Errorf("argument tls-timeout: %w", err)
+			}
+			options.TLSTimeout = time.Duration(seconds) * time.Second
+		case argument == "--tls-versions":
+			value, err := nextValue(argument)
+			if err != nil {
+				return options, false, err
+			}
+			options.TLSVersions = value
+		case strings.HasPrefix(argument, "--tls-versions="):
+			options.TLSVersions = strings.SplitN(argument, "=", 2)[1]
+		case argument == "--tls-servername":
+			value, err := nextValue(argument)
+			if err != nil {
+				return options, false, err
+			}
+			options.TLSServerName = value
+		case strings.HasPrefix(argument, "--tls-servername="):
+			options.TLSServerName = strings.SplitN(argument, "=", 2)[1]
 		case argument == "-m" || argument == "--method":
 			value, err := nextValue(argument)
 			if err != nil {
@@ -569,10 +635,15 @@ func parseCLI(args []string) (cliOptions, bool, error) {
 		}
 	}
 
-	if target == "" {
+	if target == "" && !options.TLSLocal {
 		return options, false, errors.New("the following argument is required: url")
 	}
-	options.Fetch.URL = normalizeURL(target)
+	if target != "" {
+		options.Fetch.URL = normalizeURL(target)
+	}
+	if _, err := tlsenum.ParseVersions(options.TLSVersions); err != nil {
+		return options, false, fmt.Errorf("argument --tls-versions: %w", err)
+	}
 	return options, false, nil
 }
 
@@ -606,6 +677,18 @@ Options:
   -m, --method METHOD        HTTP method: GET, HEAD, or OPTIONS (default: HEAD)
   -u, --user-agent VALUE     Custom User-Agent string
 
+TLS enumeration (opt-in):
+      --tls-enum             Enumerate TLS versions, ciphers, and groups
+      --tls-local            Print local TLS capabilities and exit
+      --tls-json             Print the TLS section as JSON
+      --tls-versions LIST    Versions: tls1.0,tls1.1,tls1.2,tls1.3 or all
+      --tls-timeout SECONDS  Timeout per TLS probe (default: 5)
+      --tls-servername NAME  SNI and certificate name override
+      --tls-verify-cert      Verify certificates during TLS probes
+      --tls-no-insecure      Exclude insecure legacy cipher suites
+      --no-tls13-ciphers     Skip raw TLS 1.3 cipher probes
+      --no-tls-groups        Skip TLS 1.3 key-exchange group probes
+
 Examples:
   %[1]s https://example.com
   %[1]s http://testsite.local:8080
@@ -615,6 +698,8 @@ Examples:
   %[1]s https://example.com --method GET
   %[1]s http://example.com --no-verify-ssl
   %[1]s https://example.com --no-redirects
+  %[1]s https://example.com --tls-enum --tls-versions tls1.2,tls1.3
+  %[1]s --tls-local --tls-json
 `, program)
 }
 
@@ -629,6 +714,13 @@ func run(args []string, stdout, stderr io.Writer, program string) int {
 		fmt.Fprintf(stderr, "\nError: %v\n", err)
 		return 2
 	}
+	if options.TLSLocal {
+		if err := printTLSValue(stdout, tlsenum.Local(options.TLSIncludeInsecure), options.TLSJSON); err != nil {
+			fmt.Fprintf(stderr, "TLS enumeration error: %v\n", err)
+			return 2
+		}
+		return 0
+	}
 
 	parsed, parseErr := url.Parse(options.Fetch.URL)
 	if parseErr != nil || parsed.Hostname() == "" {
@@ -639,7 +731,69 @@ func run(args []string, stdout, stderr io.Writer, program string) int {
 	result := fetchHeaders(options.Fetch)
 	findings := analyzeHeaders(result)
 	printReport(stdout, result, findings, options.Verbose)
-	return exitCodeFor(result, findings)
+	exitCode := exitCodeFor(result, findings)
+
+	if options.TLSEnumerate {
+		target := options.Fetch.URL
+		if result.FinalURL != "" {
+			target = result.FinalURL
+		}
+		report, scanErr := enumerateTLS(target, options)
+		if scanErr != nil {
+			fmt.Fprintf(stderr, "TLS enumeration error: %v\n", scanErr)
+			return 2
+		}
+		fmt.Fprintln(stdout)
+		if err := printTLSValue(stdout, report, options.TLSJSON); err != nil {
+			fmt.Fprintf(stderr, "TLS enumeration error: %v\n", err)
+			return 2
+		}
+	}
+	return exitCode
+}
+
+func enumerateTLS(target string, options cliOptions) (*tlsenum.Report, error) {
+	parsed, _ := url.Parse(target)
+	defaultPort := 443
+	if parsed != nil && strings.EqualFold(parsed.Scheme, "http") {
+		defaultPort = 80
+	}
+	address, inferredServerName, err := tlsenum.NormalizeTarget(target, defaultPort)
+	if err != nil {
+		return nil, err
+	}
+	serverName := options.TLSServerName
+	if serverName == "" {
+		serverName = inferredServerName
+	}
+	versions, err := tlsenum.ParseVersions(options.TLSVersions)
+	if err != nil {
+		return nil, err
+	}
+	scanOptions := tlsenum.DefaultOptions(address, serverName)
+	scanOptions.Timeout = options.TLSTimeout
+	scanOptions.VerifyCertificate = options.TLSVerifyCert
+	scanOptions.Versions = versions
+	scanOptions.IncludeInsecure = options.TLSIncludeInsecure
+	scanOptions.ProbeTLS13Ciphers = options.TLSProbeCiphers
+	scanOptions.ProbeGroups = options.TLSProbeGroups
+	return tlsenum.Scan(context.Background(), scanOptions)
+}
+
+func printTLSValue(writer io.Writer, value any, jsonOutput bool) error {
+	if !jsonOutput {
+		switch typed := value.(type) {
+		case tlsenum.LocalCapabilities:
+			_, err := io.WriteString(writer, tlsenum.FormatLocal(typed))
+			return err
+		case *tlsenum.Report:
+			_, err := io.WriteString(writer, tlsenum.FormatReport(typed))
+			return err
+		}
+	}
+	encoder := json.NewEncoder(writer)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(value)
 }
 
 func main() {

@@ -1,3 +1,3 @@
 module http_headers
 
-go 1.22
+go 1.25

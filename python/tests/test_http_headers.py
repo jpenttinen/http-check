@@ -2,13 +2,18 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / "Untitled-1.py"
+PYTHON_DIR = Path(__file__).resolve().parents[1]
+if str(PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(PYTHON_DIR))
+
+MODULE_PATH = PYTHON_DIR / "http-check.py"
 SPEC = importlib.util.spec_from_file_location("http_header_checker", MODULE_PATH)
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)

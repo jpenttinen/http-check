@@ -226,6 +226,37 @@ func TestParseCLIRejectsNonpositiveTimeout(t *testing.T) {
 	}
 }
 
+func TestParseCLITLSEnumerationOptions(t *testing.T) {
+	options, help, err := parseCLI([]string{
+		"example.com", "--tls-enum", "--tls-json",
+		"--tls-versions=tls1.2,tls1.3", "--tls-timeout", "3",
+		"--tls-servername", "www.example.com", "--tls-verify-cert",
+		"--tls-no-insecure", "--no-tls13-ciphers", "--no-tls-groups",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if help || !options.TLSEnumerate || !options.TLSJSON || !options.TLSVerifyCert {
+		t.Fatalf("options = %#v", options)
+	}
+	if options.TLSVersions != "tls1.2,tls1.3" || options.TLSTimeout != 3*time.Second {
+		t.Fatalf("options = %#v", options)
+	}
+	if options.TLSServerName != "www.example.com" || options.TLSIncludeInsecure || options.TLSProbeCiphers || options.TLSProbeGroups {
+		t.Fatalf("options = %#v", options)
+	}
+}
+
+func TestRunTLSLocalDoesNotRequireURL(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--tls-local"}, &stdout, &stderr, "http-headers"); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "X25519MLKEM768") || !strings.Contains(stdout.String(), "Go TLS capabilities") {
+		t.Fatalf("output = %s", stdout.String())
+	}
+}
+
 func TestFetchUsesFinalSchemeAfterRedirect(t *testing.T) {
 	tlsServer, trustedClient := startLocalServer(t, true, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodHead {
@@ -288,6 +319,29 @@ func TestFetchCanStopAtInitialRedirect(t *testing.T) {
 	}
 	if result.Scheme != "HTTP" || len(result.RedirectChain) != 0 {
 		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestEnumerateTLSUsesURLTarget(t *testing.T) {
+	server, _ := startLocalServer(t, true, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+	}))
+	options := cliOptions{
+		TLSVersions:        "tls1.3",
+		TLSTimeout:         2 * time.Second,
+		TLSIncludeInsecure: false,
+		TLSProbeCiphers:    false,
+		TLSProbeGroups:     true,
+	}
+	report, err := enumerateTLS(server.URL, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Target.Address != strings.TrimPrefix(server.URL, "https://") {
+		t.Fatalf("target = %#v", report.Target)
+	}
+	if len(report.Scans) != 1 || report.Scans[0].Name != "TLS 1.3" {
+		t.Fatalf("scans = %#v", report.Scans)
 	}
 }
 

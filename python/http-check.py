@@ -12,6 +12,8 @@ import urllib.parse
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+import tls_enumerator
+
 ValidationResult = Tuple[str, str]
 
 # ──────────────────────────── Terminal Colors ────────────────────────────
@@ -806,10 +808,13 @@ Examples:
   %(prog)s https://example.com --method GET
   %(prog)s http://example.com --no-verify-ssl
   %(prog)s https://example.com --no-redirects
+  %(prog)s https://example.com --tls-enum --tls-versions tls1.2,tls1.3
+  %(prog)s --tls-local --tls-json
 """,
     )
     parser.add_argument(
         "url",
+        nargs="?",
         help="Target URL. Scheme is optional (defaults to https). "
              "Examples: https://example.com, http://host:8080, example.com",
     )
@@ -844,8 +849,79 @@ Examples:
         default="OWASP-Security-Header-Checker/1.0",
         help="Custom User-Agent string",
     )
+    parser.add_argument(
+        "--tls-enum",
+        action="store_true",
+        help="Enumerate TLS versions, cipher suites, and key-exchange groups",
+    )
+    parser.add_argument(
+        "--tls-local",
+        action="store_true",
+        help="Print local Python TLS capabilities and exit (URL not required)",
+    )
+    parser.add_argument(
+        "--tls-json",
+        action="store_true",
+        help="Print the TLS enumeration section as JSON",
+    )
+    parser.add_argument(
+        "--tls-versions",
+        default="all",
+        help="TLS versions: tls1.0,tls1.1,tls1.2,tls1.3 or all",
+    )
+    parser.add_argument(
+        "--tls-timeout",
+        type=_positive_int,
+        default=5,
+        help="Timeout per TLS probe in seconds (default: 5)",
+    )
+    parser.add_argument(
+        "--tls-servername",
+        default="",
+        help="SNI and certificate name override for TLS probes",
+    )
+    parser.add_argument(
+        "--tls-verify-cert",
+        action="store_true",
+        help="Verify server certificates during TLS probes",
+    )
+    parser.add_argument(
+        "--tls-no-insecure",
+        action="store_true",
+        help="Exclude insecure legacy cipher suites from TLS probes",
+    )
+    parser.add_argument(
+        "--no-tls13-ciphers",
+        action="store_true",
+        help="Skip raw TLS 1.3 cipher-suite probes",
+    )
+    parser.add_argument(
+        "--no-tls-groups",
+        action="store_true",
+        help="Skip TLS 1.3 key-exchange group probes",
+    )
 
     args = parser.parse_args()
+    try:
+        tls_versions = tls_enumerator.parse_versions(args.tls_versions)
+    except ValueError as error:
+        parser.error(str(error))
+
+    if args.tls_local:
+        local = tls_enumerator.local_capabilities(
+            include_insecure=not args.tls_no_insecure,
+        )
+        output = (
+            tls_enumerator.to_json(local)
+            if args.tls_json
+            else tls_enumerator.format_local(local)
+        )
+        print(output, end="")
+        return
+
+    if args.url is None:
+        parser.error("the following argument is required: url")
+
     url = normalize_url(args.url)
 
     # Validate hostname
@@ -874,6 +950,37 @@ Examples:
 
     # Report
     print_report(result, findings, verbose=args.verbose)
+
+    if args.tls_enum:
+        tls_target = result["final_url"] or url
+        target_scheme = urllib.parse.urlparse(tls_target).scheme.lower()
+        default_port = 80 if target_scheme == "http" else 443
+        try:
+            address, inferred_server_name = tls_enumerator.normalize_target(
+                tls_target,
+                default_port=default_port,
+            )
+            tls_options = tls_enumerator.TLSOptions(
+                address=address,
+                server_name=args.tls_servername or inferred_server_name,
+                timeout=float(args.tls_timeout),
+                verify_certificate=args.tls_verify_cert,
+                versions=tls_versions,
+                include_insecure=not args.tls_no_insecure,
+                probe_tls13_ciphers=not args.no_tls13_ciphers,
+                probe_groups=not args.no_tls_groups,
+            )
+            tls_report = tls_enumerator.scan(tls_options)
+            print()
+            output = (
+                tls_enumerator.to_json(tls_report)
+                if args.tls_json
+                else tls_enumerator.format_report(tls_report)
+            )
+            print(output, end="")
+        except Exception as error:
+            print(f"TLS enumeration error: {error}", file=sys.stderr)
+            sys.exit(2)
 
     # Exit code
     sys.exit(exit_code_for(result, findings))
