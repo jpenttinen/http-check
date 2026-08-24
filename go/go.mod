@@ -1,3 +1,3 @@
-module http_headers
+module http-check
 
 go 1.25

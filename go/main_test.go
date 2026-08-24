@@ -249,7 +249,7 @@ func TestParseCLITLSEnumerationOptions(t *testing.T) {
 
 func TestRunTLSLocalDoesNotRequireURL(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--tls-local"}, &stdout, &stderr, "http-headers"); code != 0 {
+	if code := run([]string{"--tls-local"}, &stdout, &stderr, "http-check"); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "X25519MLKEM768") || !strings.Contains(stdout.String(), "Go TLS capabilities") {
@@ -389,16 +389,16 @@ func TestInfoFindingDoesNotReduceReportScore(t *testing.T) {
 
 func TestRunHelpAndInvalidURL(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--help"}, &stdout, &stderr, "http-headers"); code != 0 {
+	if code := run([]string{"--help"}, &stdout, &stderr, "http-check"); code != 0 {
 		t.Fatalf("help exit code = %d", code)
 	}
-	if !strings.Contains(stdout.String(), "Usage: http-headers") {
+	if !strings.Contains(stdout.String(), "Usage: http-check") {
 		t.Fatalf("help output = %q", stdout.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"https://"}, &stdout, &stderr, "http-headers"); code != 1 {
+	if code := run([]string{"https://"}, &stdout, &stderr, "http-check"); code != 1 {
 		t.Fatalf("invalid URL exit code = %d", code)
 	}
 }

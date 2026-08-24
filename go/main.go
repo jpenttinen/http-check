@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"http_headers/internal/tlsenum"
+	"http-check/internal/tlsenum"
 )
 
 type validator func(string) validationResult
