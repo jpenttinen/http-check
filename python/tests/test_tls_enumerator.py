@@ -118,7 +118,7 @@ class ScanAndFormattingTests(unittest.TestCase):
 
     def test_python_cli_tls_local_does_not_require_url(self):
         output = io.StringIO()
-        with patch.object(sys, "argv", ["Untitled-1.py", "--tls-local", "--tls-json"]), contextlib.redirect_stdout(output):
+        with patch.object(sys, "argv", ["Untitled-1.py", "--tls-local", "--json"]), contextlib.redirect_stdout(output):
             checker.main()
         parsed = json.loads(output.getvalue())
         self.assertTrue(any(
@@ -150,7 +150,7 @@ class ScanAndFormattingTests(unittest.TestCase):
             "Untitled-1.py",
             "https://initial.example",
             "--tls-enum",
-            "--tls-json",
+            "--json",
             "--tls-versions",
             "tls1.3",
         ]), patch.object(checker, "fetch_headers", return_value=fetch_result), patch.object(
@@ -162,6 +162,11 @@ class ScanAndFormattingTests(unittest.TestCase):
                 checker.main()
 
         self.assertEqual(1, exit_context.exception.code)
+        parsed = json.loads(output.getvalue())
+        self.assertEqual("https://initial.example", parsed["url"])
+        self.assertIn("summary", parsed)
+        self.assertIn("findings", parsed)
+        self.assertEqual(report, parsed["tls"])
         options = scan_mock.call_args.args[0]
         self.assertEqual("final.example:443", options.address)
         self.assertEqual("final.example", options.server_name)

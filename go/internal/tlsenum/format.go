@@ -21,7 +21,23 @@ func FormatLocal(local LocalCapabilities) string {
 		} else if group.PostQuantum {
 			tag = " [post-quantum]"
 		}
+		if group.Provider != "" && group.Provider != "crypto/tls" {
+			tag += fmt.Sprintf(" [%s]", group.Provider)
+		}
 		fmt.Fprintf(&buffer, "  %s (%s) - %s%s\n", group.Name, group.Hex, group.Kind, tag)
+	}
+	if len(local.SignatureSchemes) > 0 {
+		fmt.Fprintln(&buffer, "\nSignature schemes")
+		for _, scheme := range local.SignatureSchemes {
+			tag := ""
+			if scheme.PostQuantum {
+				tag = " [post-quantum]"
+			}
+			if scheme.Provider != "" && scheme.Provider != "crypto/tls" {
+				tag += fmt.Sprintf(" [%s]", scheme.Provider)
+			}
+			fmt.Fprintf(&buffer, "  %s (%s) - %s%s\n", scheme.Name, scheme.Hex, scheme.Kind, tag)
+		}
 	}
 	fmt.Fprintln(&buffer, "\nCipher suites")
 	for _, cipher := range local.Ciphers {
@@ -87,6 +103,9 @@ func FormatReport(report *Report) string {
 					tag = " [hybrid post-quantum]"
 				} else if group.PostQuantum {
 					tag = " [post-quantum]"
+				}
+				if group.Provider != "" && group.Provider != "crypto/tls" {
+					tag += fmt.Sprintf(" [%s]", group.Provider)
 				}
 				detail := group.Error
 				if group.Supported {

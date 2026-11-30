@@ -37,11 +37,57 @@ func TestParseVersions(t *testing.T) {
 	}
 }
 
-func TestLocalCapabilitiesIncludeHybridGroup(t *testing.T) {
-	for _, group := range Local(false).Groups {
-		if group.Name == "X25519MLKEM768" && group.HybridPQ {
-			return
+func TestLocalCapabilitiesIncludePostQuantumAlgorithms(t *testing.T) {
+	local := Local(false)
+	wantGroups := map[string]struct {
+		hybridPQ    bool
+		postQuantum bool
+		provider    string
+	}{
+		"X25519MLKEM768":           {hybridPQ: true, postQuantum: false, provider: "crypto/tls"},
+		"SecP256r1MLKEM768":        {hybridPQ: true, postQuantum: false, provider: "crypto/tls"},
+		"SecP384r1MLKEM1024":       {hybridPQ: true, postQuantum: false, provider: "crypto/tls"},
+		"MLKEM512":                 {hybridPQ: false, postQuantum: true, provider: "circl"},
+		"MLKEM768":                 {hybridPQ: false, postQuantum: true, provider: "circl"},
+		"MLKEM1024":                {hybridPQ: false, postQuantum: true, provider: "crypto/tls"},
+		"X25519Kyber768Draft00":    {hybridPQ: true, postQuantum: false, provider: "circl"},
+		"SecP256r1Kyber768Draft00": {hybridPQ: true, postQuantum: false, provider: "circl"},
+		"X25519Kyber512Draft00":    {hybridPQ: true, postQuantum: false, provider: "circl"},
+	}
+	seenGroups := map[string]NamedGroup{}
+	for _, group := range local.Groups {
+		seenGroups[group.Name] = group
+	}
+	for name, want := range wantGroups {
+		group, ok := seenGroups[name]
+		if !ok {
+			t.Fatalf("local capabilities did not include key-exchange group %s", name)
+		}
+		if group.HybridPQ != want.hybridPQ || group.PostQuantum != want.postQuantum || group.Provider != want.provider {
+			t.Errorf("group %s = %#v, want hybridPQ=%v postQuantum=%v provider=%q", name, group, want.hybridPQ, want.postQuantum, want.provider)
 		}
 	}
-	t.Fatal("local capabilities did not include X25519MLKEM768")
+
+	seenSchemes := map[string]SignatureSchemeInfo{}
+	for _, scheme := range local.SignatureSchemes {
+		seenSchemes[scheme.Name] = scheme
+	}
+	for _, name := range []string{"MLDSA44", "MLDSA65", "MLDSA87"} {
+		scheme, ok := seenSchemes[name]
+		if !ok {
+			t.Fatalf("local capabilities did not include signature scheme %s", name)
+		}
+		if !scheme.PostQuantum || scheme.Provider != "crypto/tls" {
+			t.Errorf("signature scheme %s = %#v, want postQuantum=true provider=crypto/tls", name, scheme)
+		}
+	}
+	for _, name := range []string{"SLHDSA_SHA2_128s", "SLHDSA_SHA2_256f", "SLHDSA_SHAKE_128s", "SLHDSA_SHAKE_256f"} {
+		scheme, ok := seenSchemes[name]
+		if !ok {
+			t.Fatalf("local capabilities did not include signature scheme %s", name)
+		}
+		if !scheme.PostQuantum || scheme.Provider != "circl" {
+			t.Errorf("signature scheme %s = %#v, want postQuantum=true provider=circl", name, scheme)
+		}
+	}
 }

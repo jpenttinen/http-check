@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -228,7 +229,7 @@ func TestParseCLIRejectsNonpositiveTimeout(t *testing.T) {
 
 func TestParseCLITLSEnumerationOptions(t *testing.T) {
 	options, help, err := parseCLI([]string{
-		"example.com", "--tls-enum", "--tls-json",
+		"example.com", "--tls-enum", "--json",
 		"--tls-versions=tls1.2,tls1.3", "--tls-timeout", "3",
 		"--tls-servername", "www.example.com", "--tls-verify-cert",
 		"--tls-no-insecure", "--no-tls13-ciphers", "--no-tls-groups",
@@ -236,7 +237,7 @@ func TestParseCLITLSEnumerationOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if help || !options.TLSEnumerate || !options.TLSJSON || !options.TLSVerifyCert {
+	if help || !options.TLSEnumerate || !options.JSON || !options.TLSVerifyCert {
 		t.Fatalf("options = %#v", options)
 	}
 	if options.TLSVersions != "tls1.2,tls1.3" || options.TLSTimeout != 3*time.Second {
@@ -245,6 +246,69 @@ func TestParseCLITLSEnumerationOptions(t *testing.T) {
 	if options.TLSServerName != "www.example.com" || options.TLSIncludeInsecure || options.TLSProbeCiphers || options.TLSProbeGroups {
 		t.Fatalf("options = %#v", options)
 	}
+	if _, _, err := parseCLI([]string{"example.com", "--tls-json"}); err == nil {
+		t.Fatal("expected --tls-json to be rejected")
+	}
+}
+
+func TestRunJSONOutputIsValidJSON(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--tls-local", "--json"}, &stdout, &stderr, "http-check"); code != 0 {
+		t.Fatalf("--tls-local --json exit code = %d, stderr = %s", code, stderr.String())
+	}
+	var local map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &local); err != nil {
+		t.Fatalf("--tls-local --json output is not valid JSON: %v\n%s", err, stdout.String())
+	}
+	if _, ok := local["key_exchange_groups"]; !ok {
+		t.Fatalf("local JSON missing key_exchange_groups: %s", stdout.String())
+	}
+
+	server, _ := startLocalServer(t, true, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		for name, value := range validSecurityHeaders {
+			writer.Header().Set(name, value)
+		}
+		writer.Header().Set("Cache-Control", "no-store")
+		writer.WriteHeader(http.StatusOK)
+	}))
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{server.URL, "--no-verify-ssl", "--json"}, &stdout, &stderr, "http-check"); code != 0 {
+		t.Fatalf("HTTP --json exit code = %d, stderr = %s", code, stderr.String())
+	}
+	var httpOnly map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &httpOnly); err != nil {
+		t.Fatalf("HTTP --json output is not valid JSON: %v\n%s", err, stdout.String())
+	}
+	if _, ok := httpOnly["findings"]; !ok {
+		t.Fatalf("HTTP JSON missing findings: %s", stdout.String())
+	}
+	if _, ok := httpOnly["summary"]; !ok {
+		t.Fatalf("HTTP JSON missing summary: %s", stdout.String())
+	}
+	if _, ok := httpOnly["tls"]; ok {
+		t.Fatalf("HTTP-only JSON should omit tls: %s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		server.URL, "--no-verify-ssl", "--tls-enum",
+		"--tls-versions", "tls1.3", "--no-tls13-ciphers", "--json",
+	}, &stdout, &stderr, "http-check"); code != 0 {
+		t.Fatalf("HTTP+TLS --json exit code = %d, stderr = %s", code, stderr.String())
+	}
+	var combined map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &combined); err != nil {
+		t.Fatalf("HTTP+TLS --json output is not valid JSON: %v\n%s", err, stdout.String())
+	}
+	if _, ok := combined["findings"]; !ok {
+		t.Fatalf("combined JSON missing findings: %s", stdout.String())
+	}
+	if _, ok := combined["tls"]; !ok {
+		t.Fatalf("combined JSON missing tls: %s", stdout.String())
+	}
 }
 
 func TestRunTLSLocalDoesNotRequireURL(t *testing.T) {
@@ -252,8 +316,20 @@ func TestRunTLSLocalDoesNotRequireURL(t *testing.T) {
 	if code := run([]string{"--tls-local"}, &stdout, &stderr, "http-check"); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "X25519MLKEM768") || !strings.Contains(stdout.String(), "Go TLS capabilities") {
-		t.Fatalf("output = %s", stdout.String())
+	output := stdout.String()
+	for _, want := range []string{
+		"Go TLS capabilities",
+		"X25519MLKEM768",
+		"SecP256r1MLKEM768",
+		"SecP384r1MLKEM1024",
+		"MLKEM1024",
+		"MLDSA44",
+		"MLDSA65",
+		"MLDSA87",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("output missing %q:\n%s", want, output)
+		}
 	}
 }
 

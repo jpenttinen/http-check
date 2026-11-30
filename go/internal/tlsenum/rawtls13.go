@@ -35,9 +35,17 @@ type rawTLS13Result struct {
 }
 
 func rawTLS13CipherProbe(ctx context.Context, address, serverName string, timeout time.Duration, cipher uint16, groups []tls.CurveID) (rawTLS13Result, error) {
+	return rawTLS13Probe(ctx, address, serverName, timeout, []uint16{cipher}, groups)
+}
+
+func rawTLS13GroupProbe(ctx context.Context, address, serverName string, timeout time.Duration, group tls.CurveID) (rawTLS13Result, error) {
+	return rawTLS13Probe(ctx, address, serverName, timeout, tls13CipherIDs(), []tls.CurveID{group})
+}
+
+func rawTLS13Probe(ctx context.Context, address, serverName string, timeout time.Duration, ciphers []uint16, groups []tls.CurveID) (rawTLS13Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	clientHello, err := buildTLS13ClientHello(serverName, []uint16{cipher}, groups)
+	clientHello, err := buildTLS13ClientHello(serverName, ciphers, groups)
 	if err != nil {
 		return rawTLS13Result{}, err
 	}
@@ -114,11 +122,11 @@ func buildTLS13Extensions(serverName string, groups []tls.CurveID) ([]byte, erro
 	writeExtension(&extensions, 10, supportedGroups.Bytes())
 	writeExtension(&extensions, 11, []byte{1, 0})
 
-	signatureSchemes := []uint16{0x0804, 0x0403, 0x0807, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0503, 0x0603, 0x0201, 0x0203}
+	signatureSchemes := signatureSchemeIDs()
 	var signatures bytes.Buffer
 	writeUint16(&signatures, uint16(len(signatureSchemes)*2))
 	for _, scheme := range signatureSchemes {
-		writeUint16(&signatures, scheme)
+		writeUint16(&signatures, uint16(scheme))
 	}
 	writeExtension(&extensions, 13, signatures.Bytes())
 	writeExtension(&extensions, 43, []byte{2, 0x03, 0x04})
@@ -152,7 +160,7 @@ func keyShare(group tls.CurveID) ([]byte, error) {
 	case tls.CurveP521:
 		return ecdhKeyShare(ecdh.P521())
 	default:
-		return nil, fmt.Errorf("unsupported named group %s", group)
+		return circlKeyShare(group)
 	}
 }
 

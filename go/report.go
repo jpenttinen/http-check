@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"http-check/internal/tlsenum"
 )
 
 type colors struct {
@@ -97,26 +99,8 @@ func printReport(writer io.Writer, result fetchResult, findings []finding, verbo
 	fmt.Fprintf(writer, "  Timestamp:   %s\n", time.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(writer, "  %s%s%s\n", color.Bold, strings.Repeat("═", width-2), color.Reset)
 
-	passed, failed, warned, errored, total := 0, 0, 0, 0, 0
-	for _, current := range findings {
-		if current.Status != "INFO" {
-			total++
-		}
-		switch current.Status {
-		case "PASS":
-			passed++
-		case "FAIL", "MISSING":
-			failed++
-		case "WARN", "DEPRECATED":
-			warned++
-		case "ERROR":
-			errored++
-		}
-	}
-	score := 0
-	if total > 0 {
-		score = passed * 100 / total
-	}
+	summary := summarizeFindings(findings)
+	passed, failed, warned, errored, total, score := summary.Passed, summary.Failed, summary.Warned, summary.Errored, summary.Total, summary.Score
 	scoreColor := color.Red
 	if failed == 0 && warned == 0 && errored == 0 {
 		scoreColor = color.Green
@@ -214,6 +198,52 @@ func printReport(writer io.Writer, result fetchResult, findings []finding, verbo
 		}
 		fmt.Fprintln(writer)
 	}
+}
+
+func summarizeFindings(findings []finding) reportSummary {
+	summary := reportSummary{}
+	for _, current := range findings {
+		if current.Status != "INFO" {
+			summary.Total++
+		}
+		switch current.Status {
+		case "PASS":
+			summary.Passed++
+		case "FAIL", "MISSING":
+			summary.Failed++
+		case "WARN", "DEPRECATED":
+			summary.Warned++
+		case "ERROR":
+			summary.Errored++
+		}
+	}
+	if summary.Total > 0 {
+		summary.Score = summary.Passed * 100 / summary.Total
+	}
+	return summary
+}
+
+func buildJSONReport(result fetchResult, findings []finding, tlsReport *tlsenum.Report) jsonReport {
+	report := jsonReport{
+		URL:              result.URL,
+		OriginalScheme:   result.OriginalScheme,
+		Scheme:           result.Scheme,
+		FinalURL:         result.FinalURL,
+		StatusCode:       result.StatusCode,
+		ResponseTimeMsec: result.ResponseTimeMsec,
+		RedirectChain:    result.RedirectChain,
+		TLSInfo:          result.TLSInfo,
+		ResponseHeaders:  result.ResponseHeaders,
+		Error:            result.Error,
+		Timestamp:        time.Now().Format(time.RFC3339),
+		TLS:              tlsReport,
+	}
+	if result.Error == "" {
+		summary := summarizeFindings(findings)
+		report.Summary = &summary
+		report.Findings = findings
+	}
+	return report
 }
 
 func truncate(value string, maxLength int) string {

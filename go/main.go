@@ -38,27 +38,53 @@ type deprecatedHeaderDefinition struct {
 }
 
 type finding struct {
-	Header         string
-	Status         string
-	Value          string
-	Message        string
-	Description    string
-	Severity       string
-	OWASPRef       string
-	Recommendation string
+	Header         string `json:"header"`
+	Status         string `json:"status"`
+	Value          string `json:"value,omitempty"`
+	Message        string `json:"message"`
+	Description    string `json:"description,omitempty"`
+	Severity       string `json:"severity"`
+	OWASPRef       string `json:"owasp_ref,omitempty"`
+	Recommendation string `json:"recommendation,omitempty"`
 }
 
 type redirect struct {
-	URL    string
-	Status int
+	URL    string `json:"url"`
+	Status int    `json:"status"`
 }
 
 type tlsInfo struct {
-	SubjectCN string
-	IssuerCN  string
-	NotBefore string
-	NotAfter  string
-	AltNames  []string
+	SubjectCN string   `json:"subject_cn,omitempty"`
+	IssuerCN  string   `json:"issuer_cn,omitempty"`
+	NotBefore string   `json:"not_before,omitempty"`
+	NotAfter  string   `json:"not_after,omitempty"`
+	AltNames  []string `json:"alt_names,omitempty"`
+}
+
+type reportSummary struct {
+	Score   int `json:"score"`
+	Passed  int `json:"passed"`
+	Failed  int `json:"failed"`
+	Warned  int `json:"warned"`
+	Errored int `json:"errored"`
+	Total   int `json:"total"`
+}
+
+type jsonReport struct {
+	URL              string          `json:"url"`
+	OriginalScheme   string          `json:"original_scheme,omitempty"`
+	Scheme           string          `json:"scheme,omitempty"`
+	FinalURL         string          `json:"final_url,omitempty"`
+	StatusCode       int             `json:"status_code,omitempty"`
+	ResponseTimeMsec float64         `json:"response_time_ms,omitempty"`
+	RedirectChain    []redirect      `json:"redirect_chain,omitempty"`
+	TLSInfo          *tlsInfo        `json:"tls_info,omitempty"`
+	ResponseHeaders  http.Header     `json:"response_headers,omitempty"`
+	Error            string          `json:"error,omitempty"`
+	Timestamp        string          `json:"timestamp"`
+	Summary          *reportSummary  `json:"summary,omitempty"`
+	Findings         []finding       `json:"findings,omitempty"`
+	TLS              *tlsenum.Report `json:"tls,omitempty"`
 }
 
 type fetchResult struct {
@@ -86,9 +112,9 @@ type fetchOptions struct {
 type cliOptions struct {
 	Fetch              fetchOptions
 	Verbose            bool
+	JSON               bool
 	TLSEnumerate       bool
 	TLSLocal           bool
-	TLSJSON            bool
 	TLSVersions        string
 	TLSTimeout         time.Duration
 	TLSServerName      string
@@ -544,8 +570,8 @@ func parseCLI(args []string) (cliOptions, bool, error) {
 			options.TLSEnumerate = true
 		case argument == "--tls-local":
 			options.TLSLocal = true
-		case argument == "--tls-json":
-			options.TLSJSON = true
+		case argument == "--json":
+			options.JSON = true
 		case argument == "--tls-verify-cert":
 			options.TLSVerifyCert = true
 		case argument == "--tls-no-insecure":
@@ -672,6 +698,7 @@ Options:
   -h, --help                 Show this help message and exit
   -t, --timeout SECONDS      Request timeout in seconds (default: 10)
   -v, --verbose              Show full header values (truncated by default)
+      --json                 Print the entire output as JSON
       --no-redirects         Do not follow HTTP redirects
       --no-verify-ssl        Disable TLS certificate verification (insecure)
   -m, --method METHOD        HTTP method: GET, HEAD, or OPTIONS (default: HEAD)
@@ -680,7 +707,6 @@ Options:
 TLS enumeration (opt-in):
       --tls-enum             Enumerate TLS versions, ciphers, and groups
       --tls-local            Print local TLS capabilities and exit
-      --tls-json             Print the TLS section as JSON
       --tls-versions LIST    Versions: tls1.0,tls1.1,tls1.2,tls1.3 or all
       --tls-timeout SECONDS  Timeout per TLS probe (default: 5)
       --tls-servername NAME  SNI and certificate name override
@@ -694,12 +720,13 @@ Examples:
   %[1]s http://testsite.local:8080
   %[1]s example.com
   %[1]s https://example.com -v
+  %[1]s https://example.com --json
   %[1]s https://example.com -t 5
   %[1]s https://example.com --method GET
   %[1]s http://example.com --no-verify-ssl
   %[1]s https://example.com --no-redirects
   %[1]s https://example.com --tls-enum --tls-versions tls1.2,tls1.3
-  %[1]s --tls-local --tls-json
+  %[1]s --tls-local --json
 `, program)
 }
 
@@ -715,7 +742,7 @@ func run(args []string, stdout, stderr io.Writer, program string) int {
 		return 2
 	}
 	if options.TLSLocal {
-		if err := printTLSValue(stdout, tlsenum.Local(options.TLSIncludeInsecure), options.TLSJSON); err != nil {
+		if err := printTLSValue(stdout, tlsenum.Local(options.TLSIncludeInsecure), options.JSON); err != nil {
 			fmt.Fprintf(stderr, "TLS enumeration error: %v\n", err)
 			return 2
 		}
@@ -730,21 +757,34 @@ func run(args []string, stdout, stderr io.Writer, program string) int {
 
 	result := fetchHeaders(options.Fetch)
 	findings := analyzeHeaders(result)
-	printReport(stdout, result, findings, options.Verbose)
 	exitCode := exitCodeFor(result, findings)
 
+	var tlsReport *tlsenum.Report
 	if options.TLSEnumerate {
 		target := options.Fetch.URL
 		if result.FinalURL != "" {
 			target = result.FinalURL
 		}
-		report, scanErr := enumerateTLS(target, options)
+		var scanErr error
+		tlsReport, scanErr = enumerateTLS(target, options)
 		if scanErr != nil {
 			fmt.Fprintf(stderr, "TLS enumeration error: %v\n", scanErr)
 			return 2
 		}
+	}
+
+	if options.JSON {
+		if err := writeJSON(stdout, buildJSONReport(result, findings, tlsReport)); err != nil {
+			fmt.Fprintf(stderr, "JSON output error: %v\n", err)
+			return 2
+		}
+		return exitCode
+	}
+
+	printReport(stdout, result, findings, options.Verbose)
+	if tlsReport != nil {
 		fmt.Fprintln(stdout)
-		if err := printTLSValue(stdout, report, options.TLSJSON); err != nil {
+		if err := printTLSValue(stdout, tlsReport, false); err != nil {
 			fmt.Fprintf(stderr, "TLS enumeration error: %v\n", err)
 			return 2
 		}
@@ -791,6 +831,10 @@ func printTLSValue(writer io.Writer, value any, jsonOutput bool) error {
 			return err
 		}
 	}
+	return writeJSON(writer, value)
+}
+
+func writeJSON(writer io.Writer, value any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(value)

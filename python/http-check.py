@@ -6,6 +6,7 @@ Supports both HTTP and HTTPS.
 """
 
 import argparse
+import json
 import requests
 import sys
 import urllib.parse
@@ -793,6 +794,54 @@ def print_report(result: Dict, findings: List[Dict], verbose: bool):
 
 # ──────────────────────────── CLI Entry ──────────────────────────────────
 
+def summarize_findings(findings: List[Dict]) -> Dict:
+    passed = sum(1 for f in findings if f["status"] == "PASS")
+    failed = sum(1 for f in findings if f["status"] in ("FAIL", "MISSING"))
+    warned = sum(1 for f in findings if f["status"] in ("WARN", "DEPRECATED"))
+    errored = sum(1 for f in findings if f["status"] == "ERROR")
+    total = sum(1 for f in findings if f["status"] != "INFO")
+    score = int((passed / total) * 100) if total else 0
+    return {
+        "score": score,
+        "passed": passed,
+        "failed": failed,
+        "warned": warned,
+        "errored": errored,
+        "total": total,
+    }
+
+
+def build_json_report(result: Dict, findings: List[Dict], tls_report: Optional[Dict] = None) -> Dict:
+    report = {
+        "url": result["url"],
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    if result.get("original_scheme"):
+        report["original_scheme"] = result["original_scheme"]
+    if result.get("scheme"):
+        report["scheme"] = result["scheme"]
+    if result.get("final_url"):
+        report["final_url"] = result["final_url"]
+    if result.get("status_code") is not None:
+        report["status_code"] = result["status_code"]
+    if result.get("response_time_ms") is not None:
+        report["response_time_ms"] = result["response_time_ms"]
+    if result.get("redirect_chain"):
+        report["redirect_chain"] = result["redirect_chain"]
+    if result.get("ssl_info"):
+        report["tls_info"] = result["ssl_info"]
+    if result.get("response_headers"):
+        report["response_headers"] = dict(result["response_headers"])
+    if result.get("error"):
+        report["error"] = result["error"]
+    else:
+        report["summary"] = summarize_findings(findings)
+        report["findings"] = findings
+    if tls_report is not None:
+        report["tls"] = tls_report
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Check web service HTTP security headers against OWASP recommendations. "
@@ -804,12 +853,13 @@ Examples:
   %(prog)s http://testsite.local:8080
   %(prog)s example.com                    # defaults to https
   %(prog)s https://example.com -v         # verbose (full header values)
+  %(prog)s https://example.com --json     # full JSON output
   %(prog)s https://example.com -t 5       # 5-second timeout
   %(prog)s https://example.com --method GET
   %(prog)s http://example.com --no-verify-ssl
   %(prog)s https://example.com --no-redirects
   %(prog)s https://example.com --tls-enum --tls-versions tls1.2,tls1.3
-  %(prog)s --tls-local --tls-json
+  %(prog)s --tls-local --json
 """,
     )
     parser.add_argument(
@@ -827,6 +877,11 @@ Examples:
         "-v", "--verbose",
         action="store_true",
         help="Show full header values (truncated by default)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the entire output as JSON",
     )
     parser.add_argument(
         "--no-redirects",
@@ -858,11 +913,6 @@ Examples:
         "--tls-local",
         action="store_true",
         help="Print local Python TLS capabilities and exit (URL not required)",
-    )
-    parser.add_argument(
-        "--tls-json",
-        action="store_true",
-        help="Print the TLS enumeration section as JSON",
     )
     parser.add_argument(
         "--tls-versions",
@@ -913,7 +963,7 @@ Examples:
         )
         output = (
             tls_enumerator.to_json(local)
-            if args.tls_json
+            if args.json
             else tls_enumerator.format_local(local)
         )
         print(output, end="")
@@ -948,9 +998,7 @@ Examples:
     # Analyze
     findings = analyze_headers(result)
 
-    # Report
-    print_report(result, findings, verbose=args.verbose)
-
+    tls_report = None
     if args.tls_enum:
         tls_target = result["final_url"] or url
         target_scheme = urllib.parse.urlparse(tls_target).scheme.lower()
@@ -971,16 +1019,18 @@ Examples:
                 probe_groups=not args.no_tls_groups,
             )
             tls_report = tls_enumerator.scan(tls_options)
-            print()
-            output = (
-                tls_enumerator.to_json(tls_report)
-                if args.tls_json
-                else tls_enumerator.format_report(tls_report)
-            )
-            print(output, end="")
         except Exception as error:
             print(f"TLS enumeration error: {error}", file=sys.stderr)
             sys.exit(2)
+
+    # Report
+    if args.json:
+        print(json.dumps(build_json_report(result, findings, tls_report), indent=2))
+    else:
+        print_report(result, findings, verbose=args.verbose)
+        if tls_report is not None:
+            print()
+            print(tls_enumerator.format_report(tls_report), end="")
 
     # Exit code
     sys.exit(exit_code_for(result, findings))

@@ -27,8 +27,8 @@ func Scan(ctx context.Context, options Options) (*Report, error) {
 		Local: Local(options.IncludeInsecure),
 		Notes: []string{
 			"Legacy TLS cipher probes use complete TLS handshakes with one offered cipher suite at a time.",
-			"TLS 1.3 cipher probes use a raw ClientHello with one offered TLS 1.3 cipher suite and classical ECDH key shares, then stop after ServerHello or HelloRetryRequest.",
-			"TLS 1.3 key-exchange group probes use complete Go TLS handshakes with one CurvePreferences entry.",
+			"TLS 1.3 cipher probes use a raw ClientHello with one offered TLS 1.3 cipher suite and X25519MLKEM768 plus classical ECDH key shares, then stop after ServerHello or HelloRetryRequest.",
+			"TLS 1.3 key-exchange group probes use complete Go crypto/tls handshakes for stdlib groups and raw TLS 1.3 ClientHello key shares via cloudflare/circl for additional post-quantum groups.",
 		},
 	}
 	for _, version := range options.Versions {
@@ -116,7 +116,7 @@ func probeTLS13Cipher(ctx context.Context, options Options, cipher *tls.CipherSu
 	if raw.Version == tls.VersionTLS13 && raw.CipherSuite == cipher.ID {
 		result.Supported = true
 		if raw.Group != 0 {
-			result.Group = raw.Group.String()
+			result.Group = groupDisplayName(raw.Group)
 		}
 		if raw.HelloRetryRequest {
 			result.Notes = append(result.Notes, "server answered with HelloRetryRequest")
@@ -131,8 +131,32 @@ func probeTLS13Group(ctx context.Context, options Options, group tls.CurveID) Gr
 	info := describeGroup(group)
 	result := GroupScan{
 		ID: info.ID, Hex: info.Hex, Name: info.Name, Kind: info.Kind,
-		HybridPQ: info.HybridPQ, PostQuantum: info.PostQuantum,
+		Provider: info.Provider, HybridPQ: info.HybridPQ, PostQuantum: info.PostQuantum,
 	}
+	if !isStdlibTLSGroup(group) {
+		result.Probe = "raw-clienthello"
+		raw, err := rawTLS13GroupProbe(ctx, options.Address, options.ServerName, options.Timeout, group)
+		if err != nil {
+			result.Error = cleanError(err)
+			return result
+		}
+		if raw.Alert != "" {
+			result.Error = raw.Alert
+			return result
+		}
+		if raw.Version == tls.VersionTLS13 && raw.Group == group && !raw.HelloRetryRequest {
+			result.Supported = true
+			result.Cipher = cipherName(raw.CipherSuite)
+			return result
+		}
+		if raw.HelloRetryRequest {
+			result.Error = "server answered with HelloRetryRequest"
+			return result
+		}
+		result.Error = "server did not select offered TLS 1.3 group"
+		return result
+	}
+	result.Probe = "full-handshake"
 	config := baseTLSConfig(options, tls.VersionTLS13)
 	config.CurvePreferences = []tls.CurveID{group}
 	state, err := handshake(ctx, options.Address, options.Timeout, config)
