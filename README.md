@@ -17,9 +17,15 @@ plus ready-to-run Go binaries for Windows, macOS, and Linux.
   names when certificate verification is enabled.
 - Enumerates TLS 1.0 through TLS 1.3 support on demand.
 - Probes legacy and TLS 1.3 cipher suites individually.
-- Probes TLS 1.3 key-exchange groups, including the hybrid post-quantum
-  `X25519MLKEM768` group when the local runtime supports it.
-- Produces human-readable or JSON TLS output.
+- Probes TLS 1.3 key-exchange groups, including standardized hybrid post-quantum
+  groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), pure
+  ML-KEM groups (`MLKEM512`, `MLKEM768`, `MLKEM1024`), and legacy draft Kyber
+  hybrids (`X25519Kyber768Draft00`, `SecP256r1Kyber768Draft00`,
+  `X25519Kyber512Draft00`) in the Go implementation via `crypto/tls` and
+  `cloudflare/circl`.
+- Reports post-quantum TLS 1.3 signature scheme capabilities (`ML-DSA` and
+  `SLH-DSA` in Go).
+- Produces human-readable or full JSON output (`--json`).
 - Uses the same command-line options in the Go and Python versions.
 
 ## Checked headers
@@ -82,7 +88,8 @@ python3 python/http-check.py https://example.com
 
 ### Go source
 
-The Go module requires Go 1.25 or newer.
+The Go module requires Go 1.27 or newer and uses
+`github.com/cloudflare/circl` for extended post-quantum TLS probes.
 
 ```console
 cd go
@@ -117,18 +124,19 @@ Scan selected TLS versions after the HTTP header check:
   --tls-enum --tls-versions tls1.2,tls1.3
 ```
 
-Emit the TLS section as JSON:
+Emit the full HTTP and TLS report as a single valid JSON document:
 
 ```console
+./binaries/http-check-macos-arm64 https://example.com --json
 ./binaries/http-check-macos-arm64 https://example.com \
-  --tls-enum --tls-json
+  --tls-enum --json
 ```
 
 Show only the local runtime's TLS capabilities; no URL is required:
 
 ```console
 ./binaries/http-check-macos-arm64 --tls-local
-./binaries/http-check-macos-arm64 --tls-local --tls-json
+./binaries/http-check-macos-arm64 --tls-local --json
 ```
 
 The same arguments work with `python3 python/http-check.py` and `go run .`.
@@ -148,6 +156,7 @@ http-check [options] url
 | `-h`, `--help` | Show command help and exit. |
 | `-t`, `--timeout SECONDS` | Set the HTTP request timeout. Default: `10`. |
 | `-v`, `--verbose` | Show longer header values in the report. |
+| `--json` | Print the entire output as a single valid JSON document (works for HTTP checks, `--tls-enum`, and `--tls-local`). |
 | `--no-redirects` | Inspect the initial response instead of following redirects. |
 | `--no-verify-ssl` | Disable HTTPS certificate verification. This is insecure and intended only for testing. |
 | `-m`, `--method METHOD` | Use `GET`, `HEAD`, or `OPTIONS`. Default: `HEAD`. |
@@ -162,7 +171,6 @@ for a local capability report.
 | --- | --- |
 | `--tls-enum` | Enumerate supported TLS versions, ciphers, and key-exchange groups. |
 | `--tls-local` | Print local TLS capabilities and exit without requiring a URL. |
-| `--tls-json` | Print the TLS section as JSON. |
 | `--tls-versions LIST` | Probe a comma-separated list of `tls1.0`, `tls1.1`, `tls1.2`, and `tls1.3`, or `all`. Default: `all`. |
 | `--tls-timeout SECONDS` | Set the timeout for each TLS probe. Default: `5`. |
 | `--tls-servername NAME` | Override the SNI and certificate hostname used by TLS probes. |
@@ -211,8 +219,17 @@ TLS 1.0 through TLS 1.2 cipher checks use complete handshakes with one offered
 cipher at a time. TLS 1.3 ciphers cannot be selected individually through the
 standard Go or Python TLS configuration APIs, so the scanner sends a raw
 ClientHello offering one cipher and stops after ServerHello or
-HelloRetryRequest. TLS 1.3 group checks use complete handshakes with one group
-configured at a time.
+HelloRetryRequest.
+
+For TLS 1.3 key-exchange groups, groups natively supported by the local TLS
+stack (such as `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`,
+`MLKEM1024`, and classical ECDH curves in Go) are probed with complete
+handshakes one group at a time. In the Go implementation, additional
+post-quantum groups (`MLKEM512`, `MLKEM768`, `X25519Kyber768Draft00`,
+`SecP256r1Kyber768Draft00`, and `X25519Kyber512Draft00`) are probed using raw
+TLS 1.3 ClientHello key shares generated with `github.com/cloudflare/circl`.
+The Go ClientHello also advertises post-quantum `ML-DSA` (`crypto/tls`) and
+`SLH-DSA` (`cloudflare/circl`) signature schemes.
 
 Local TLS-library policy can disable older versions or ciphers before a remote
 probe is attempted. Python results depend on the OpenSSL-compatible library
