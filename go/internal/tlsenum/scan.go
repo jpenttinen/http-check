@@ -67,19 +67,24 @@ func scanTLS13(ctx context.Context, options Options, scan *VersionScan) {
 			scan.Ciphers = append(scan.Ciphers, result)
 		}
 	}
+	firstGroupErr := ""
 	if options.ProbeGroups {
 		for _, group := range groupIDs() {
 			result := probeTLS13Group(ctx, options, group)
 			if result.Supported {
 				scan.Supported = true
+			} else if firstGroupErr == "" && result.Error != "" {
+				firstGroupErr = result.Error
 			}
-			scan.Groups = append(scan.Groups, result)
+			if result.Supported || options.IncludeAllGroups {
+				scan.Groups = append(scan.Groups, result)
+			}
 		}
 	}
 	if !scan.Supported {
 		scan.Error = firstMeaningfulCipherError(scan.Ciphers)
 		if scan.Error == "" {
-			scan.Error = firstMeaningfulGroupError(scan.Groups)
+			scan.Error = firstGroupErr
 		}
 	}
 }
@@ -209,15 +214,6 @@ func firstMeaningfulCipherError(ciphers []CipherScan) string {
 	for _, cipher := range ciphers {
 		if cipher.Error != "" {
 			return cipher.Error
-		}
-	}
-	return ""
-}
-
-func firstMeaningfulGroupError(groups []GroupScan) string {
-	for _, group := range groups {
-		if group.Error != "" {
-			return group.Error
 		}
 	}
 	return ""

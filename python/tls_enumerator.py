@@ -73,6 +73,7 @@ class TLSOptions:
     include_insecure: bool = True
     probe_tls13_ciphers: bool = True
     probe_groups: bool = True
+    include_all_groups: bool = False
 
 
 def _hex16(value: int) -> str:
@@ -379,8 +380,11 @@ def scan(options: TLSOptions) -> Dict:
                 groups = [_probe_tls13_group(options, group) for group in KNOWN_GROUPS]
             if ciphers:
                 version_scan["ciphers"] = ciphers
-            if groups:
-                version_scan["key_exchange_groups"] = groups
+            visible_groups = groups if options.include_all_groups else [
+                group for group in groups if group["supported"]
+            ]
+            if visible_groups:
+                version_scan["key_exchange_groups"] = visible_groups
             version_scan["supported"] = any(item["supported"] for item in ciphers + groups)
             errors = [item.get("error") for item in ciphers + groups if item.get("error")]
         else:

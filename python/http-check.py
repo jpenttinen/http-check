@@ -907,7 +907,14 @@ Examples:
     parser.add_argument(
         "--tls-enum",
         action="store_true",
-        help="Enumerate TLS versions, cipher suites, and key-exchange groups",
+        help="Enumerate TLS versions, cipher suites, and supported key-exchange groups",
+    )
+    parser.add_argument(
+        "--tls-enum-all",
+        "--tlsenum-all",
+        dest="tls_enum_all",
+        action="store_true",
+        help="Enumerate TLS and include all tested key-exchange groups",
     )
     parser.add_argument(
         "--tls-local",
@@ -999,7 +1006,7 @@ Examples:
     findings = analyze_headers(result)
 
     tls_report = None
-    if args.tls_enum:
+    if args.tls_enum or args.tls_enum_all:
         tls_target = result["final_url"] or url
         target_scheme = urllib.parse.urlparse(tls_target).scheme.lower()
         default_port = 80 if target_scheme == "http" else 443
@@ -1017,6 +1024,7 @@ Examples:
                 include_insecure=not args.tls_no_insecure,
                 probe_tls13_ciphers=not args.no_tls13_ciphers,
                 probe_groups=not args.no_tls_groups,
+                include_all_groups=args.tls_enum_all,
             )
             tls_report = tls_enumerator.scan(tls_options)
         except Exception as error:

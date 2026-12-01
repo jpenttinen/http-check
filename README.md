@@ -117,11 +117,15 @@ Use `GET`, preserve the initial redirect response, and show longer values:
   --method GET --no-redirects --verbose
 ```
 
-Scan selected TLS versions after the HTTP header check:
+Scan selected TLS versions after the HTTP header check (prints supported
+key-exchange groups by default; use `--tls-enum-all` to include all tested
+groups in both text and JSON output):
 
 ```console
 ./binaries/http-check-macos-arm64 https://example.com \
   --tls-enum --tls-versions tls1.2,tls1.3
+./binaries/http-check-macos-arm64 https://example.com \
+  --tls-enum-all --tls-versions tls1.3
 ```
 
 Emit the full HTTP and TLS report as a single valid JSON document:
@@ -164,12 +168,14 @@ http-check [options] url
 
 ### TLS options
 
-TLS scanning is opt-in. Use `--tls-enum` for a remote scan or `--tls-local`
-for a local capability report.
+TLS scanning is opt-in. Use `--tls-enum` (supported key-exchange groups only),
+`--tls-enum-all` (all tested key-exchange groups), or `--tls-local` (local
+capability report).
 
 | Option | Description |
 | --- | --- |
-| `--tls-enum` | Enumerate supported TLS versions, ciphers, and key-exchange groups. |
+| `--tls-enum` | Enumerate supported TLS versions, ciphers, and supported key-exchange groups (text and JSON). |
+| `--tls-enum-all` | Enumerate TLS and include all tested key-exchange groups, including unsupported ones (text and JSON). Also accepted as `--tlsenum-all`. |
 | `--tls-local` | Print local TLS capabilities and exit without requiring a URL. |
 | `--tls-versions LIST` | Probe a comma-separated list of `tls1.0`, `tls1.1`, `tls1.2`, and `tls1.3`, or `all`. Default: `all`. |
 | `--tls-timeout SECONDS` | Set the timeout for each TLS probe. Default: `5`. |

@@ -17,6 +17,7 @@ type Options struct {
 	IncludeInsecure   bool
 	ProbeTLS13Ciphers bool
 	ProbeGroups       bool
+	IncludeAllGroups  bool
 }
 
 type TargetInfo struct {

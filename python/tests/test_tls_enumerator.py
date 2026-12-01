@@ -171,6 +171,48 @@ class ScanAndFormattingTests(unittest.TestCase):
         self.assertEqual("final.example:443", options.address)
         self.assertEqual("final.example", options.server_name)
         self.assertEqual([tls_enumerator.TLS13], list(options.versions))
+        self.assertFalse(options.include_all_groups)
+
+    def test_scan_filters_unsupported_groups_unless_include_all(self):
+        def fake_probe(_options, group):
+            supported = group["name"] == "X25519"
+            result = {
+                "id": group["id"],
+                "hex": f"0x{group['id']:04x}",
+                "name": group["name"],
+                "kind": group["kind"],
+                "hybrid_post_quantum": group["hybrid_post_quantum"],
+                "post_quantum": group["post_quantum"],
+                "supported": supported,
+            }
+            if supported:
+                result["cipher"] = "TLS_AES_128_GCM_SHA256"
+            else:
+                result["error"] = "handshake failure"
+            return result
+
+        with patch.object(tls_enumerator, "_probe_tls13_group", side_effect=fake_probe):
+            default_report = tls_enumerator.scan(tls_enumerator.TLSOptions(
+                address="127.0.0.1:443",
+                versions=(tls_enumerator.TLS13,),
+                probe_tls13_ciphers=False,
+                probe_groups=True,
+                include_all_groups=False,
+            ))
+            all_report = tls_enumerator.scan(tls_enumerator.TLSOptions(
+                address="127.0.0.1:443",
+                versions=(tls_enumerator.TLS13,),
+                probe_tls13_ciphers=False,
+                probe_groups=True,
+                include_all_groups=True,
+            ))
+
+        default_groups = default_report["scans"][0]["key_exchange_groups"]
+        all_groups = all_report["scans"][0]["key_exchange_groups"]
+        self.assertEqual(["X25519"], [g["name"] for g in default_groups])
+        self.assertEqual(len(tls_enumerator.KNOWN_GROUPS), len(all_groups))
+        self.assertNotIn("CurveP256", tls_enumerator.format_report(default_report))
+        self.assertIn("CurveP256", tls_enumerator.format_report(all_report))
 
 
 if __name__ == "__main__":

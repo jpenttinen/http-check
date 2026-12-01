@@ -249,6 +249,15 @@ func TestParseCLITLSEnumerationOptions(t *testing.T) {
 	if _, _, err := parseCLI([]string{"example.com", "--tls-json"}); err == nil {
 		t.Fatal("expected --tls-json to be rejected")
 	}
+	for _, flag := range []string{"--tls-enum-all", "--tlsenum-all"} {
+		allOptions, _, err := parseCLI([]string{"example.com", flag})
+		if err != nil {
+			t.Fatalf("parseCLI(%s): %v", flag, err)
+		}
+		if !allOptions.TLSEnumerate || !allOptions.TLSIncludeAllGroups {
+			t.Fatalf("%s options = %#v", flag, allOptions)
+		}
+	}
 }
 
 func TestRunJSONOutputIsValidJSON(t *testing.T) {
@@ -306,8 +315,39 @@ func TestRunJSONOutputIsValidJSON(t *testing.T) {
 	if _, ok := combined["findings"]; !ok {
 		t.Fatalf("combined JSON missing findings: %s", stdout.String())
 	}
-	if _, ok := combined["tls"]; !ok {
+	tlsSection, ok := combined["tls"].(map[string]any)
+	if !ok {
 		t.Fatalf("combined JSON missing tls: %s", stdout.String())
+	}
+	scans, ok := tlsSection["scans"].([]any)
+	if !ok || len(scans) != 1 {
+		t.Fatalf("unexpected tls scans: %#v", tlsSection["scans"])
+	}
+	defaultGroups, ok := scans[0].(map[string]any)["key_exchange_groups"].([]any)
+	if !ok || len(defaultGroups) == 0 {
+		t.Fatalf("expected supported key_exchange_groups in default JSON: %#v", scans[0])
+	}
+	for _, entry := range defaultGroups {
+		if !entry.(map[string]any)["supported"].(bool) {
+			t.Fatalf("default --tls-enum --json should omit unsupported groups: %#v", entry)
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		server.URL, "--no-verify-ssl", "--tls-enum-all",
+		"--tls-versions", "tls1.3", "--no-tls13-ciphers", "--json",
+	}, &stdout, &stderr, "http-check"); code != 0 {
+		t.Fatalf("HTTP+TLS --tls-enum-all --json exit code = %d, stderr = %s", code, stderr.String())
+	}
+	var combinedAll map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &combinedAll); err != nil {
+		t.Fatalf("HTTP+TLS --tls-enum-all --json output is not valid JSON: %v\n%s", err, stdout.String())
+	}
+	allGroups := combinedAll["tls"].(map[string]any)["scans"].([]any)[0].(map[string]any)["key_exchange_groups"].([]any)
+	if len(allGroups) <= len(defaultGroups) {
+		t.Fatalf("--tls-enum-all groups (%d) should exceed default supported groups (%d)", len(allGroups), len(defaultGroups))
 	}
 }
 

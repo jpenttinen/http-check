@@ -92,6 +92,30 @@ func TestScanLocalTLS13ServerFindsCipherAndPostQuantumGroups(t *testing.T) {
 			t.Fatalf("%s group error = %q", name, group.Error)
 		}
 	}
+	for _, group := range report.Scans[0].Groups {
+		if !group.Supported {
+			t.Fatalf("default scan should only include supported groups, got unsupported %s", group.Name)
+		}
+	}
+
+	options.IncludeAllGroups = true
+	allReport, err := Scan(context.Background(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allReport.Scans[0].Groups) != len(KnownGroups()) {
+		t.Fatalf("IncludeAllGroups len = %d, want %d", len(allReport.Scans[0].Groups), len(KnownGroups()))
+	}
+	sawUnsupported := false
+	for _, group := range allReport.Scans[0].Groups {
+		if !group.Supported {
+			sawUnsupported = true
+			break
+		}
+	}
+	if !sawUnsupported {
+		t.Fatal("expected IncludeAllGroups to include unsupported groups")
+	}
 }
 
 func TestBuildTLS13ClientHelloIncludesPostQuantumSignatureSchemes(t *testing.T) {

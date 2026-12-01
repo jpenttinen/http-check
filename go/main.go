@@ -110,18 +110,19 @@ type fetchOptions struct {
 }
 
 type cliOptions struct {
-	Fetch              fetchOptions
-	Verbose            bool
-	JSON               bool
-	TLSEnumerate       bool
-	TLSLocal           bool
-	TLSVersions        string
-	TLSTimeout         time.Duration
-	TLSServerName      string
-	TLSVerifyCert      bool
-	TLSIncludeInsecure bool
-	TLSProbeCiphers    bool
-	TLSProbeGroups     bool
+	Fetch               fetchOptions
+	Verbose             bool
+	JSON                bool
+	TLSEnumerate        bool
+	TLSIncludeAllGroups bool
+	TLSLocal            bool
+	TLSVersions         string
+	TLSTimeout          time.Duration
+	TLSServerName       string
+	TLSVerifyCert       bool
+	TLSIncludeInsecure  bool
+	TLSProbeCiphers     bool
+	TLSProbeGroups      bool
 }
 
 var securityHeaders = []headerDefinition{
@@ -568,6 +569,9 @@ func parseCLI(args []string) (cliOptions, bool, error) {
 			options.Fetch.VerifyTLS = false
 		case argument == "--tls-enum":
 			options.TLSEnumerate = true
+		case argument == "--tls-enum-all" || argument == "--tlsenum-all":
+			options.TLSEnumerate = true
+			options.TLSIncludeAllGroups = true
 		case argument == "--tls-local":
 			options.TLSLocal = true
 		case argument == "--json":
@@ -705,7 +709,8 @@ Options:
   -u, --user-agent VALUE     Custom User-Agent string
 
 TLS enumeration (opt-in):
-      --tls-enum             Enumerate TLS versions, ciphers, and groups
+      --tls-enum             Enumerate TLS versions, ciphers, and supported groups
+      --tls-enum-all         Enumerate TLS and include all tested key-exchange groups
       --tls-local            Print local TLS capabilities and exit
       --tls-versions LIST    Versions: tls1.0,tls1.1,tls1.2,tls1.3 or all
       --tls-timeout SECONDS  Timeout per TLS probe (default: 5)
@@ -817,6 +822,7 @@ func enumerateTLS(target string, options cliOptions) (*tlsenum.Report, error) {
 	scanOptions.IncludeInsecure = options.TLSIncludeInsecure
 	scanOptions.ProbeTLS13Ciphers = options.TLSProbeCiphers
 	scanOptions.ProbeGroups = options.TLSProbeGroups
+	scanOptions.IncludeAllGroups = options.TLSIncludeAllGroups
 	return tlsenum.Scan(context.Background(), scanOptions)
 }
 
