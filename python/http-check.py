@@ -396,11 +396,19 @@ def _validate_coep(value: str) -> ValidationResult:
 # ──────────────────────── Core Functions ─────────────────────────────────
 
 def normalize_url(url: str) -> str:
-    """Normalize URL, defaulting to https if no scheme is provided."""
+    """Normalize URL, defaulting to https if no scheme is provided.
+
+    Raises ValueError for schemes other than HTTP(S).
+    """
     url = url.strip()
-    if not url.lower().startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
+    lower = url.lower()
+    if lower.startswith(("http://", "https://")):
+        return url
+    # Reject other explicit schemes (ftp://, file://, etc.)
+    if "://" in url:
+        scheme = url.split("://", 1)[0].lower()
+        raise ValueError(f"unsupported URL scheme '{scheme}://' — only http:// and https:// are supported")
+    return "https://" + url
 
 
 def _positive_int(value: str) -> int:
@@ -418,6 +426,76 @@ def _certificate_common_name(cert: Dict, field: str) -> Optional[str]:
             if attribute_type == "commonName":
                 return attribute_value
     return None
+
+
+def _extract_certificate_info(response, url: str) -> Optional[Dict]:
+    """Extract TLS certificate info from an HTTPS response.
+
+    Tries multiple urllib3 internal attribute paths (which vary across
+    versions), then falls back to a direct TLS connection if needed.
+    Returns None if certificate info cannot be obtained.
+    """
+    cert = None
+
+    # Try known urllib3 attribute paths for the underlying socket
+    for path in (
+        ("raw", "connection", "sock"),
+        ("raw", "_connection", "sock"),
+        ("raw", "_fp", "raw", "_sock"),
+    ):
+        try:
+            obj = response
+            for attr in path:
+                obj = getattr(obj, attr, None)
+                if obj is None:
+                    break
+            if obj is not None and hasattr(obj, "getpeercert"):
+                cert = obj.getpeercert()
+                if cert:
+                    break
+        except Exception:
+            continue
+
+    # Fallback: make a direct TLS connection to get the certificate
+    if not cert:
+        cert = _fetch_certificate_direct(url)
+
+    if not cert:
+        return None
+
+    subject_cn = _certificate_common_name(cert, "subject")
+    issuer_cn = _certificate_common_name(cert, "issuer")
+    alt_names = cert.get("subjectAltName", [])
+    return {
+        "subject_cn": subject_cn,
+        "issuer_cn": issuer_cn,
+        "not_before": cert.get("notBefore"),
+        "not_after": cert.get("notAfter"),
+        "alt_names": [name for typ, name in alt_names if typ == "DNS"],
+    }
+
+
+def _fetch_certificate_direct(url: str) -> Optional[Dict]:
+    """Fetch certificate info via a direct TLS connection.
+
+    Used as a fallback when urllib3 internal attributes are unavailable.
+    """
+    import socket
+    import ssl as ssl_module
+
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname
+        port = parsed.port or 443
+        if not host:
+            return None
+
+        context = ssl_module.create_default_context()
+        with socket.create_connection((host, port), timeout=10) as sock:
+            with context.wrap_socket(sock, server_hostname=host) as ssock:
+                return ssock.getpeercert()
+    except Exception:
+        return None
 
 
 def fetch_headers(url: str, timeout: int, follow_redirects: bool,
@@ -469,23 +547,7 @@ def fetch_headers(url: str, timeout: int, follow_redirects: bool,
 
         # Extract SSL certificate info
         if verify_ssl and result["scheme"] == "HTTPS":
-            try:
-                raw_sock = response.raw.connection.sock
-                if raw_sock and hasattr(raw_sock, "getpeercert"):
-                    cert = raw_sock.getpeercert()
-                    if cert:
-                        subject_cn = _certificate_common_name(cert, "subject")
-                        issuer_cn = _certificate_common_name(cert, "issuer")
-                        alt_names = cert.get("subjectAltName", [])
-                        result["ssl_info"] = {
-                            "subject_cn": subject_cn,
-                            "issuer_cn": issuer_cn,
-                            "not_before": cert.get("notBefore"),
-                            "not_after": cert.get("notAfter"),
-                            "alt_names": [name for typ, name in alt_names if typ == "DNS"],
-                        }
-            except Exception:
-                pass
+            result["ssl_info"] = _extract_certificate_info(response, url)
 
         response.close()
 
@@ -979,7 +1041,11 @@ Examples:
     if args.url is None:
         parser.error("the following argument is required: url")
 
-    url = normalize_url(args.url)
+    try:
+        url = normalize_url(args.url)
+    except ValueError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
 
     # Validate hostname
     parsed = urllib.parse.urlparse(url)

@@ -190,6 +190,13 @@ class InputAndErrorHandlingTests(unittest.TestCase):
             checker.normalize_url("example.com"),
         )
 
+    def test_non_http_scheme_is_rejected(self):
+        for url in ("ftp://example.com", "file:///etc/passwd", "gopher://example.com"):
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError) as context:
+                    checker.normalize_url(url)
+                self.assertIn("unsupported URL scheme", str(context.exception))
+
     def test_positive_timeout_is_accepted(self):
         self.assertEqual(5, checker._positive_int("5"))
 

@@ -54,9 +54,11 @@ class TargetAndCatalogTests(unittest.TestCase):
 
 class RawTLS13Tests(unittest.TestCase):
     def test_client_hello_offers_only_requested_cipher(self):
+        groups = [g for g in tls_enumerator.KNOWN_GROUPS if g["id"] == 0x001D]
         hello = tls_enumerator._build_tls13_client_hello(
             "example.com",
-            0x1302,
+            [0x1302],
+            groups,
         )
         self.assertEqual(22, hello[0])
         self.assertIn(b"\x13\x02", hello)
@@ -211,8 +213,227 @@ class ScanAndFormattingTests(unittest.TestCase):
         all_groups = all_report["scans"][0]["key_exchange_groups"]
         self.assertEqual(["X25519"], [g["name"] for g in default_groups])
         self.assertEqual(len(tls_enumerator.KNOWN_GROUPS), len(all_groups))
-        self.assertNotIn("CurveP256", tls_enumerator.format_report(default_report))
-        self.assertIn("CurveP256", tls_enumerator.format_report(all_report))
+        self.assertNotIn("SecP256r1", tls_enumerator.format_report(default_report))
+        self.assertIn("SecP256r1", tls_enumerator.format_report(all_report))
+
+
+class X25519Tests(unittest.TestCase):
+    """Verify the pure-Python X25519 implementation against RFC 7748 vectors."""
+
+    def test_rfc7748_vector_1(self):
+        scalar = bytes.fromhex(
+            "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"
+        )
+        u = bytes.fromhex(
+            "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"
+        )
+        expected = bytes.fromhex(
+            "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
+        )
+        self.assertEqual(expected, tls_enumerator._x25519(scalar, u))
+
+    def test_rfc7748_vector_2(self):
+        scalar = bytes.fromhex(
+            "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"
+        )
+        u = bytes.fromhex(
+            "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493"
+        )
+        expected = bytes.fromhex(
+            "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"
+        )
+        self.assertEqual(expected, tls_enumerator._x25519(scalar, u))
+
+    def test_generate_x25519_key_share_length(self):
+        share = tls_enumerator._generate_x25519_key_share()
+        self.assertEqual(32, len(share))
+
+    def test_x25519_key_share_is_deterministic_for_same_input(self):
+        scalar = bytes(range(32))
+        u = bytes([9] + [0] * 31)
+        result1 = tls_enumerator._x25519(scalar, u)
+        result2 = tls_enumerator._x25519(scalar, u)
+        self.assertEqual(result1, result2)
+
+
+class PQCGroupTests(unittest.TestCase):
+    """Verify PQC group catalog and key share generation."""
+
+    def test_all_pqc_groups_present(self):
+        names = {g["name"] for g in tls_enumerator.KNOWN_GROUPS}
+        expected = {
+            "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024",
+            "MLKEM512", "MLKEM768", "MLKEM1024",
+            "X25519Kyber768Draft00", "SecP256r1Kyber768Draft00",
+            "X25519Kyber512Draft00",
+        }
+        self.assertTrue(expected.issubset(names))
+
+    def test_pqc_group_count(self):
+        pq_groups = [
+            g for g in tls_enumerator.KNOWN_GROUPS
+            if g["hybrid_post_quantum"] or g["post_quantum"]
+        ]
+        self.assertEqual(9, len(pq_groups))
+
+    def test_key_share_sizes(self):
+        expected_sizes = {
+            "X25519": 32,
+            "SecP256r1": 65,
+            "SecP384r1": 97,
+            "SecP521r1": 133,
+            "MLKEM512": 800,
+            "MLKEM768": 1184,
+            "MLKEM1024": 1568,
+            "X25519MLKEM768": 1216,
+            "SecP256r1MLKEM768": 1249,
+            "SecP384r1MLKEM1024": 1665,
+            "X25519Kyber768Draft00": 1216,
+            "SecP256r1Kyber768Draft00": 1249,
+            "X25519Kyber512Draft00": 832,
+        }
+        for group in tls_enumerator.KNOWN_GROUPS:
+            with self.subTest(group=group["name"]):
+                self.assertEqual(
+                    expected_sizes[group["name"]],
+                    group["key_share_size"],
+                )
+
+    def test_generate_key_share_correct_lengths(self):
+        for group in tls_enumerator.KNOWN_GROUPS:
+            with self.subTest(group=group["name"]):
+                share = tls_enumerator._generate_key_share(group)
+                self.assertEqual(group["key_share_size"], len(share))
+
+    def test_x25519_key_share_is_valid_format(self):
+        group = next(g for g in tls_enumerator.KNOWN_GROUPS if g["id"] == 0x001D)
+        share = tls_enumerator._generate_key_share(group)
+        self.assertEqual(32, len(share))
+        # X25519 public keys are little-endian u-coordinates
+        # Just verify it's not all zeros (which would be invalid)
+        self.assertNotEqual(b"\x00" * 32, share)
+
+    def test_classical_key_share_has_uncompressed_point_marker(self):
+        for group_id in (0x0017, 0x0018, 0x0019):
+            group = next(g for g in tls_enumerator.KNOWN_GROUPS if g["id"] == group_id)
+            share = tls_enumerator._generate_key_share(group)
+            self.assertEqual(0x04, share[0])
+
+
+class PQCSignatureSchemeTests(unittest.TestCase):
+    """Verify PQC signature scheme catalog."""
+
+    def test_mldsa_schemes_present(self):
+        names = {s["name"] for s in tls_enumerator.SIGNATURE_SCHEMES}
+        self.assertIn("MLDSA44", names)
+        self.assertIn("MLDSA65", names)
+        self.assertIn("MLDSA87", names)
+
+    def test_slhdsa_schemes_present(self):
+        names = {s["name"] for s in tls_enumerator.SIGNATURE_SCHEMES}
+        expected = {
+            "SLHDSA_SHA2_128s", "SLHDSA_SHA2_128f",
+            "SLHDSA_SHA2_192s", "SLHDSA_SHA2_192f",
+            "SLHDSA_SHA2_256s", "SLHDSA_SHA2_256f",
+            "SLHDSA_SHAKE_128s", "SLHDSA_SHAKE_128f",
+            "SLHDSA_SHAKE_192s", "SLHDSA_SHAKE_192f",
+            "SLHDSA_SHAKE_256s", "SLHDSA_SHAKE_256f",
+        }
+        self.assertTrue(expected.issubset(names))
+
+    def test_pqc_scheme_count(self):
+        pq_schemes = [s for s in tls_enumerator.SIGNATURE_SCHEMES if s["post_quantum"]]
+        self.assertEqual(15, len(pq_schemes))  # 3 ML-DSA + 12 SLH-DSA
+
+    def test_local_capabilities_include_signature_schemes(self):
+        local = tls_enumerator.local_capabilities()
+        self.assertIn("signature_schemes", local)
+        pq = [s for s in local["signature_schemes"] if s["post_quantum"]]
+        self.assertEqual(15, len(pq))
+
+
+class RawClientHelloPQCTests(unittest.TestCase):
+    """Verify raw ClientHello construction with PQC groups."""
+
+    def test_client_hello_includes_pqc_groups(self):
+        pq_group = next(
+            g for g in tls_enumerator.KNOWN_GROUPS if g["name"] == "X25519MLKEM768"
+        )
+        hello = tls_enumerator._build_tls13_client_hello(
+            "example.com",
+            [0x1301],
+            [pq_group],
+        )
+        # Group ID 0x11EC should appear in supported_groups extension
+        self.assertIn(b"\x11\xec", hello)
+
+    def test_client_hello_includes_pqc_signature_schemes(self):
+        group = next(g for g in tls_enumerator.KNOWN_GROUPS if g["id"] == 0x001D)
+        hello = tls_enumerator._build_tls13_client_hello(
+            "example.com",
+            [0x1301],
+            [group],
+        )
+        # ML-DSA scheme IDs (0x0904, 0x0905, 0x0906) should be present
+        self.assertIn(b"\x09\x04", hello)
+        self.assertIn(b"\x09\x05", hello)
+        self.assertIn(b"\x09\x06", hello)
+
+    def test_client_hello_key_share_size_matches_group(self):
+        mlkem_group = next(
+            g for g in tls_enumerator.KNOWN_GROUPS if g["name"] == "MLKEM768"
+        )
+        hello = tls_enumerator._build_tls13_client_hello(
+            "example.com",
+            [0x1301],
+            [mlkem_group],
+        )
+        # MLKEM768 group ID is 0x0201, key share size is 1184 (0x04A0)
+        self.assertIn(b"\x02\x01", hello)
+        self.assertIn(b"\x04\xa0", hello)  # 1184 = 0x04A0
+
+
+class ServerHelloBoundsTests(unittest.TestCase):
+    """Verify bounds checking in _parse_server_hello."""
+
+    def test_truncated_data_raises_eof(self):
+        with self.assertRaises(EOFError):
+            tls_enumerator._parse_server_hello(b"\x03\x03" + b"\x00" * 10)
+
+    def test_empty_data_raises_eof(self):
+        with self.assertRaises(EOFError):
+            tls_enumerator._parse_server_hello(b"")
+
+    def test_minimal_valid_server_hello(self):
+        # Minimal ServerHello: version(2) + random(32) + session_id_len(1=0)
+        # + cipher(2) + compression(1) + extensions_len(2=0)
+        data = (
+            b"\x03\x03"           # legacy version
+            + bytes(range(32))     # random
+            + b"\x00"             # session_id length = 0
+            + b"\x13\x01"         # cipher suite
+            + b"\x00"             # compression
+            + b"\x00\x00"         # extensions length = 0
+        )
+        result = tls_enumerator._parse_server_hello(data)
+        self.assertEqual(0x0303, result["version"])
+        self.assertEqual(0x1301, result["cipher_suite"])
+        self.assertFalse(result["hello_retry_request"])
+
+    def test_extension_header_truncated(self):
+        # Valid header but extensions claim more data than available
+        extensions = b"\x00\x2b\x00\x02\x03"  # truncated: claims 2 bytes, only 1 available
+        data = (
+            b"\x03\x03"
+            + bytes(range(32))
+            + b"\x00"
+            + b"\x13\x01"
+            + b"\x00"
+            + len(extensions).to_bytes(2, "big")
+            + extensions
+        )
+        with self.assertRaises(EOFError):
+            tls_enumerator._parse_server_hello(data)
 
 
 if __name__ == "__main__":
